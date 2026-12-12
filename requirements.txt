@@ -3,5 +3,6 @@ uvicorn
 httpx
 apscheduler
 python-dotenv
+dnspython
 google-api-python-client
 google-auth-oauthlib
