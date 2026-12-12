@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+httpx
+apscheduler
+python-dotenv
+google-api-python-client
+google-auth-oauthlib
