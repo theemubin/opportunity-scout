@@ -8,3 +8,6 @@ scout.db
 config.json
 credentials.json
 token.json
+
+.pytest_cache/
+files/

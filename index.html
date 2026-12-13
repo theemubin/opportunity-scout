@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Job Scout</title>
+  <title>Opportunity Scout</title>
   <link href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <style>
     :root {
@@ -268,6 +268,20 @@
     .dialog-content h3 { margin: 0 0 8px; font-size: 13px; }
     .description { margin: 0; color: var(--ink); font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
     .dialog-actions { margin-top: 18px; }
+    .status-pill { padding: 4px 9px; border: 1px solid var(--line); border-radius: 99px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+    .status-pill b { color: var(--ink); font-weight: 650; }
+    .source-checks { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 8px 0 4px; }
+    .source-checks label { display: inline-flex !important; align-items: center; gap: 6px; margin: 0 !important; color: var(--ink) !important; font-size: 13px !important; font-weight: 500 !important; }
+    .source-checks input { width: 16px; min-height: 16px; height: 16px; accent-color: var(--accent); }
+    .settings-grid .wide { grid-column: 1 / -1; }
+    .hint { margin: 2px 0 10px; color: var(--muted); font-size: 11px; }
+    .contact-picker { margin-top: 6px; }
+    .contact-picker select { font-size: 12px; }
+    .contact-note { margin: 5px 0 0; color: var(--muted); font-size: 11px; }
+    .mode-row { display: grid; grid-template-columns: 1.15fr 1fr; gap: 8px; }
+    .mode-row select, .mode-row input { padding-left: 8px; padding-right: 4px; font-size: 13px; }
+    .field-row button { flex: none; white-space: nowrap; }
+    .loc { color: var(--muted); font-size: 12px; }
     .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
     @media (max-width: 900px) {
       .toolbar { grid-template-columns: minmax(180px, 1fr) minmax(140px, 1fr) minmax(140px, 1fr); }
@@ -294,12 +308,13 @@
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <div class="brand-mark" aria-hidden="true">J</div>
+      <div class="brand-mark" aria-hidden="true">O</div>
       <div class="brand-copy">
-        <h1>Job Scout</h1>
-        <p>Your saved opportunities, in one place</p>
+        <h1>Opportunity Scout</h1>
+        <p>Find openings, find who's hiring, send a personal note</p>
       </div>
       <span id="msg" role="status" aria-live="polite"></span>
+      <span id="status-pill" class="status-pill" hidden></span>
       <button id="settings-toggle" class="secondary" type="button" aria-expanded="false">Settings</button>
       <button id="scout-button" type="button">Scout now</button>
     </div>
@@ -313,23 +328,57 @@
       </div>
     </div>
 
-    <section id="settings" aria-label="Job Scout settings" hidden>
+    <section id="settings" aria-label="Opportunity Scout settings" hidden>
       <div class="settings-grid">
         <div>
           <label for="roles">Roles to match in job titles (one per line)</label>
           <textarea id="roles"></textarea>
         </div>
         <div>
-          <label for="greenhouse">Greenhouse boards (one per line)</label>
-          <textarea id="greenhouse"></textarea>
+          <label for="locations">Locations (one per line)</label>
+          <textarea id="locations"></textarea>
+          <p class="hint">A city or country matches postings that mention it. "Remote" matches roles open worldwide. Leave empty for anywhere.</p>
         </div>
-        <div>
-          <label for="lever">Lever companies (one per line)</label>
-          <textarea id="lever"></textarea>
+        <div class="wide">
+          <label>Job sites to search</label>
+          <div id="source-checks" class="source-checks"></div>
+          <p class="hint">Adzuna is the best of these for India. It needs a free key (ADZUNA_APP_ID and ADZUNA_APP_KEY in .env).</p>
         </div>
-        <div>
-          <label for="profile">About you (used in every generated email)</label>
+        <div class="wide">
+          <label for="boards">Company career boards (one per line, as type:slug)</label>
+          <textarea id="boards" placeholder="greenhouse:razorpay&#10;lever:cred&#10;ashby:notion&#10;workable:yourcompany&#10;smartrecruiters:Visa&#10;recruitee:yourcompany"></textarea>
+          <p class="hint">The slug is the company part of their jobs page address, e.g. jobs.lever.co/<b>cred</b>. Types: greenhouse, lever, ashby, workable, smartrecruiters, recruitee.</p>
+        </div>
+        <div class="wide">
+          <label for="profile">About you and your organisation (facts the AI may use; include your sign-off)</label>
           <textarea id="profile"></textarea>
+        </div>
+        <div>
+          <label for="pitch-placement">Placement email: what you're offering</label>
+          <textarea id="pitch-placement"></textarea>
+        </div>
+        <div>
+          <label for="pitch-collaboration">Collaboration email: what you're proposing</label>
+          <textarea id="pitch-collaboration"></textarea>
+        </div>
+        <div class="wide">
+          <label for="style-sample">An email you wrote yourself (optional, so drafts sound like you)</label>
+          <textarea id="style-sample" placeholder="Paste a real email you sent that got a reply. Only its tone is copied, not its content."></textarea>
+        </div>
+        <div>
+          <label for="attach-placement">Attachments for placement emails (file paths, one per line)</label>
+          <textarea id="attach-placement" placeholder="files/student-profiles.pdf"></textarea>
+        </div>
+        <div>
+          <label for="attach-collaboration">Attachments for collaboration emails</label>
+          <textarea id="attach-collaboration" placeholder="files/navgurukul-partnership.pdf"></textarea>
+        </div>
+        <div>
+          <label for="default-mode">Default email type for new jobs</label>
+          <select id="default-mode">
+            <option value="placement">Placement (offer students for the role)</option>
+            <option value="collaboration">Collaboration (propose a partnership)</option>
+          </select>
         </div>
       </div>
       <div class="settings-actions">
@@ -365,7 +414,8 @@
         <span class="sr-only">Move selected jobs to stage</span>
         <select id="bulk-stage" aria-label="Move selected jobs to stage"></select>
       </label>
-      <button id="apply-bulk-stage" type="button">Move selected</button>
+      <button id="apply-bulk-stage" class="secondary" type="button">Move selected</button>
+      <button id="bulk-prepare" type="button">Find contacts and write drafts</button>
       <button id="clear-selection" class="subtle" type="button">Clear selection</button>
     </section>
 
@@ -449,7 +499,7 @@
       const source = $("#source-filter").value;
       return allJobs.filter((job) => {
         const matchesQuery = !query ||
-          [job.title, job.company, job.source].some((value) =>
+          [job.title, job.company, job.source, job.location].some((value) =>
             String(value || "").toLocaleLowerCase().includes(query));
         return matchesQuery &&
           (!stage || job.stage === stage) &&
@@ -464,17 +514,49 @@
       const stageOptions = STAGES.map((stage) =>
         `<option value="${esc(stage)}" ${stage === job.stage ? "selected" : ""}>${esc(stage)}</option>`
       ).join("");
+      const contactsList = job.contacts || [];
+      const contactOptions = contactsList.map((c) => {
+        const label = [c.email, c.name, kindLabel(c.kind)].filter(Boolean).join(" · ");
+        return `<option value="${esc(c.email)}" data-name="${esc(c.name || "")}" ${c.email === job.contact ? "selected" : ""}>${esc(label)}</option>`;
+      }).join("");
+      const picked = contactsList.find((c) => c.email === job.contact);
       const outreach = job.stage === "Found" ? "" : `
         <div class="card-field">
-          <label for="contact-${id}">Recruiter email</label>
+          <label for="domain-${id}">Company website</label>
           <div class="field-row">
-            <input id="contact-${id}" class="contact-input" data-job-id="${id}" type="email"
-              placeholder="name@company.com" value="${esc(job.contact)}">
-            <button class="secondary job-action" data-action="find-contact" data-job-id="${id}" type="button">Find</button>
+            <input id="domain-${id}" class="domain-input" data-job-id="${id}" placeholder="company.com" value="${esc(job.domain)}">
+            <button class="secondary job-action" data-action="find-contact" data-job-id="${id}" type="button">
+              ${contactsList.length ? "Look again" : "Find contacts"}
+            </button>
           </div>
         </div>
         <div class="card-field">
-          <label for="draft-${id}">Outreach draft</label>
+          <label for="contact-${id}">Send to</label>
+          <input id="contact-${id}" class="contact-input" data-job-id="${id}" type="email"
+            placeholder="name@company.com" value="${esc(job.contact)}">
+          ${contactsList.length ? `<div class="contact-picker"><select class="contact-select" data-job-id="${id}" aria-label="Pick a contact found for ${company}">
+              <option value="">${contactsList.length} found, pick one…</option>${contactOptions}</select></div>` : ""}
+          ${picked ? `<p class="contact-note">Found: ${esc(picked.where || "")}</p>` : ""}
+        </div>
+        <div class="card-field mode-row">
+          <div>
+            <label for="mode-${id}">Email type</label>
+            <select id="mode-${id}" class="mode-select" data-job-id="${id}">
+              <option value="placement" ${job.mode !== "collaboration" ? "selected" : ""}>Placement</option>
+              <option value="collaboration" ${job.mode === "collaboration" ? "selected" : ""}>Collaboration</option>
+            </select>
+          </div>
+          <div>
+            <label for="cname-${id}">Their name</label>
+            <input id="cname-${id}" class="cname-input" data-job-id="${id}" placeholder="optional" value="${esc(job.contact_name)}">
+          </div>
+        </div>
+        <div class="card-field">
+          <label for="note-${id}">Personal note for the AI (optional)</label>
+          <input id="note-${id}" class="note-input" data-job-id="${id}" placeholder="e.g. met their CTO at a meetup" value="${esc(job.note)}">
+        </div>
+        <div class="card-field">
+          <label for="draft-${id}">Email draft</label>
           <textarea id="draft-${id}" class="draft-input" data-job-id="${id}"
             placeholder="Write or generate a draft…">${esc(job.draft)}</textarea>
         </div>
@@ -496,7 +578,7 @@
             </button>
           </div>
           <button class="job-title job-action" data-action="details" data-job-id="${id}" type="button">${esc(job.title)}</button>
-          <div class="card-meta"><span>${company}</span><span>${esc(job.source || "Unknown source")}</span></div>
+          <div class="card-meta"><span>${company}</span><span>${esc(job.source || "Unknown source")}</span>${job.location ? `<span>${esc(job.location)}</span>` : ""}</div>
           ${postingURL
             ? `<a class="posting-link" href="${esc(postingURL)}" target="_blank" rel="noopener noreferrer">Open original posting ↗</a>`
             : '<span class="posting-link">No valid posting link</span>'}
@@ -506,6 +588,11 @@
           </div>
           ${outreach}
         </article>`;
+    }
+
+    function kindLabel(kind) {
+      return ({ "from job post": "in the job post", "hr mailbox": "HR inbox", "hr person": "HR person",
+        "person": "person", "general inbox": "general inbox", "guess": "guess, unconfirmed", "other": "" })[kind] ?? kind;
     }
 
     function updateSelectionUI(jobs = visibleJobs()) {
@@ -564,8 +651,8 @@
     async function runJobAction(id, action) {
       const messages = {
         details: "Loading saved job details…",
-        "find-contact": "Looking up contact…",
-        draft: "Writing a draft with Ollama…",
+        "find-contact": "Searching the company's website for contacts…",
+        draft: "Writing a draft…",
         gmail: "Saving to Gmail drafts…"
       };
       say(messages[action] || "Working…");
@@ -586,8 +673,14 @@
         return;
       }
       try {
-        await api(`/api/jobs/${encodeURIComponent(id)}/${action}`, "POST");
-        say(action === "gmail" ? "Saved to Gmail drafts." : "Done.");
+        const result = await api(`/api/jobs/${encodeURIComponent(id)}/${action}`, "POST",
+          action === "find-contact" ? { refresh: ((allJobs.find((j) => j.id === id) || {}).contacts || []).length > 0 } : undefined);
+        if (action === "find-contact") {
+          const n = (result.contacts || []).length;
+          say(n ? `Found ${n} contact${n > 1 ? "s" : ""}${result.hunter_used ? " (Hunter used)" : ""}.` : (result.note || "No contacts found. Try adding the website."), !n);
+        } else {
+          say(action === "gmail" ? `Saved to Gmail drafts${result.attachments ? ` with ${result.attachments} attachment(s)` : ""}.` : "Draft ready. Read it before sending.");
+        }
         await load();
       } catch (error) {
         say(error.message, true);
@@ -600,13 +693,17 @@
       try {
         const result = await api("/api/scout", "POST");
         await load();
-        say(`Scout complete. ${result.added} new jobs added.`);
+        const parts = Object.entries(result.by_source || {}).filter(([, n]) => n).map(([s, n]) => `${s} ${n}`);
+        say(`Scout complete. ${result.added} new jobs added.${parts.length ? " Matches: " + parts.join(", ") : ""}`);
       } catch (error) {
         say(error.message, true);
       } finally {
         $("#scout-button").disabled = false;
       }
     }
+
+    const SOURCE_NAMES = { himalayas: "Himalayas", remotive: "Remotive", arbeitnow: "Arbeitnow", remoteok: "RemoteOK",
+      jobicy: "Jobicy", themuse: "The Muse", adzuna: "Adzuna (India, free key)" };
 
     async function toggleSettings() {
       const settings = $("#settings");
@@ -615,9 +712,18 @@
         try {
           const config = await api("/api/config");
           $("#roles").value = config.roles.join("\n");
-          $("#greenhouse").value = config.greenhouse.join("\n");
-          $("#lever").value = config.lever.join("\n");
+          $("#locations").value = config.locations.join("\n");
+          $("#boards").value = [...config.boards, ...config.greenhouse.map((s) => `greenhouse:${s}`),
+            ...config.lever.map((s) => `lever:${s}`)].join("\n");
+          $("#source-checks").innerHTML = Object.entries(config.sources).map(([key, on]) =>
+            `<label><input type="checkbox" data-source="${esc(key)}" ${on ? "checked" : ""}>${esc(SOURCE_NAMES[key] || key)}</label>`).join("");
           $("#profile").value = config.profile;
+          $("#pitch-placement").value = config.pitch_placement;
+          $("#pitch-collaboration").value = config.pitch_collaboration;
+          $("#style-sample").value = config.style_sample;
+          $("#attach-placement").value = (config.attachments.placement || []).join("\n");
+          $("#attach-collaboration").value = (config.attachments.collaboration || []).join("\n");
+          $("#default-mode").value = config.default_mode;
         } catch (error) {
           say(error.message, true);
           return;
@@ -629,12 +735,22 @@
 
     async function saveSettings() {
       const list = (value) => value.split(/[\n,]/).map((item) => item.trim()).filter(Boolean);
+      const lines = (value) => value.split("\n").map((item) => item.trim()).filter(Boolean);
+      const sourcesOn = {};
+      document.querySelectorAll("#source-checks input").forEach((box) => { sourcesOn[box.dataset.source] = box.checked; });
       try {
         await api("/api/config", "POST", {
           roles: list($("#roles").value),
-          greenhouse: list($("#greenhouse").value),
-          lever: list($("#lever").value),
-          profile: $("#profile").value
+          locations: list($("#locations").value),
+          boards: list($("#boards").value),
+          greenhouse: [], lever: [],
+          sources: sourcesOn,
+          profile: $("#profile").value,
+          pitch_placement: $("#pitch-placement").value,
+          pitch_collaboration: $("#pitch-collaboration").value,
+          style_sample: $("#style-sample").value,
+          attachments: { placement: lines($("#attach-placement").value), collaboration: lines($("#attach-collaboration").value) },
+          default_mode: $("#default-mode").value
         });
         say("Settings saved.");
         $("#settings").hidden = true;
@@ -642,6 +758,49 @@
       } catch (error) {
         say(error.message, true);
       }
+    }
+
+    async function prepareSelected() {
+      const ids = [...selectedIds];
+      if (!ids.length) return;
+      $("#bulk-prepare").disabled = true;
+      let drafted = 0, noContact = 0, failed = 0;
+      try {
+        const toMove = ids.filter((id) => (allJobs.find((j) => j.id === id) || {}).stage === "Found");
+        if (toMove.length) await api("/api/jobs/bulk-stage", "POST", { ids: toMove, stage: "Shortlisted" });
+        for (const [i, id] of ids.entries()) {
+          const job = allJobs.find((j) => j.id === id) || {};
+          say(`${i + 1} of ${ids.length}: ${job.company || ""}. Finding contacts…`);
+          try {
+            const found = await api(`/api/jobs/${encodeURIComponent(id)}/find-contact`, "POST");
+            if (!found.contact) noContact++;
+            say(`${i + 1} of ${ids.length}: ${job.company || ""}. Writing draft…`);
+            await api(`/api/jobs/${encodeURIComponent(id)}/draft`, "POST");
+            drafted++;
+          } catch (error) {
+            failed++;
+            say(`${job.company || id}: ${error.message}`, true);
+            if (/reach|missing setting|401|403/i.test(error.message)) break;
+          }
+        }
+        selectedIds.clear();
+        await load();
+        say(`${drafted} drafts written.` + (noContact ? ` ${noContact} still need an email address.` : "") +
+          (failed ? ` ${failed} failed.` : "") + " Review each one before saving to Gmail.", failed > 0);
+      } catch (error) {
+        say(error.message, true);
+      } finally {
+        $("#bulk-prepare").disabled = false;
+      }
+    }
+
+    async function loadStatus() {
+      try {
+        const s = await api("/api/status");
+        const pill = $("#status-pill");
+        pill.innerHTML = `AI: <b>${esc({ gemini: "Gemini", openai: "OpenAI", ollama: "Ollama" }[s.ai] || s.ai)}</b> · Hunter: <b>${s.hunter ? "backup on" : "off"}</b>`;
+        pill.hidden = false;
+      } catch {}
     }
 
     async function moveSelectedJobs() {
@@ -686,6 +845,7 @@
       render();
     });
     $("#apply-bulk-stage").addEventListener("click", moveSelectedJobs);
+    $("#bulk-prepare").addEventListener("click", prepareSelected);
     $("#close-details").addEventListener("click", () => $("#details-dialog").close());
     $("#details-dialog").addEventListener("click", (event) => {
       if (event.target === $("#details-dialog")) $("#details-dialog").close();
@@ -702,6 +862,17 @@
         updateJob(target.dataset.jobId, { contact: target.value });
       } else if (target.matches(".draft-input")) {
         updateJob(target.dataset.jobId, { draft: target.value });
+      } else if (target.matches(".contact-select") && target.value) {
+        const name = target.selectedOptions[0].dataset.name || "";
+        updateJob(target.dataset.jobId, { contact: target.value, contact_name: name });
+      } else if (target.matches(".domain-input")) {
+        updateJob(target.dataset.jobId, { domain: target.value });
+      } else if (target.matches(".mode-select")) {
+        updateJob(target.dataset.jobId, { mode: target.value });
+      } else if (target.matches(".cname-input")) {
+        updateJob(target.dataset.jobId, { contact_name: target.value });
+      } else if (target.matches(".note-input")) {
+        updateJob(target.dataset.jobId, { note: target.value });
       }
     });
     $("#board").addEventListener("click", (event) => {
@@ -710,6 +881,7 @@
     });
 
     load();
+    loadStatus();
   </script>
 </body>
 </html>
