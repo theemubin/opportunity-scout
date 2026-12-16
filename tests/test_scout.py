@@ -1003,3 +1003,60 @@ def test_prompt_for_company_without_a_job():
     assert "ROLE:" not in p and "Job post" not in p and "Where we saw" not in p
     normal = writer.build_prompt({"title": "SDE", "company": "Acme", "source": "Himalayas"}, "collaboration", "f", "p")
     assert "ROLE: SDE" in normal and "no open role" not in normal
+
+
+# ---------- finding a company's careers board ----------
+
+def test_boards_in_page():
+    page = '''<a href="https://jobs.lever.co/cred">Jobs</a>
+      <script src="https://boards.greenhouse.io/embed/job_board/js?for=razorpaysoftware"></script>
+      <a href="https://jobs.ashbyhq.com/notion/123">x</a> https://apply.workable.com/zeta/ acme.recruitee.com
+      https://jobs.smartrecruiters.com/Visa1 https://notjobs.lever.co/x https://boards.greenhouse.io/embed'''
+    assert sources.boards_in(page) == ["greenhouse:razorpaysoftware", "lever:cred", "ashby:notion", "workable:zeta",
+                                       "smartrecruiters:Visa1", "recruitee:acme"]
+    assert sources.boards_in("") == []
+
+class _Resp:
+    def __init__(self, url, text="", status=200, history=(), data=None):
+        self.url, self.text, self.status_code, self.history, self._data = url, text, status, list(history), data
+        self.headers = {"content-type": "application/json" if data is not None else "text/html"}
+    def raise_for_status(self):
+        if self.status_code >= 400: raise RuntimeError(self.status_code)
+    def json(self): return self._data
+
+class _Web:
+    """Home page links to /careers, which redirects to the company's Lever board."""
+    def __init__(self): self.calls = []
+    def get(self, url, **kw):
+        self.calls.append(url)
+        if url == "https://zeta.in/":
+            return _Resp(url, '<a href="/about">About</a><a href="/work-with-us">Careers</a>')
+        if url == "https://zeta.in/work-with-us":
+            return _Resp("https://jobs.lever.co/zeta", "", history=[_Resp(url, status=301)])
+        if url.startswith("https://api.lever.co/v0/postings/zeta"):
+            return _Resp(url, data=[{"id": "1", "text": "Dev", "categories": {}}, {"id": "2", "text": "QA", "categories": {}}])
+        return _Resp(url, status=404)
+
+def test_find_boards_follows_careers_link(api):
+    app, _ = api
+    web = _Web()
+    assert app.find_boards(web, "https://www.zeta.in/about") == ["lever:zeta"]
+    assert web.calls[:2] == ["https://zeta.in/", "https://zeta.in/work-with-us"], "careers link tried first"
+    assert app.check_board(web, "lever:zeta") == 2
+    assert app.check_board(web, "lever:nobody") is None
+    assert app.find_boards(web, "jobs.lever.co/cred") == ["lever:cred"]
+    assert app.find_boards(web, "linkedin.com/company/x") == [] and app.find_boards(web, "127.0.0.1") == []
+
+def test_find_boards_endpoint(api, monkeypatch):
+    app, client = api
+    monkeypatch.setattr(app.httpx, "Client", lambda **kw: _Ctx(_Web()))
+    r = client.post("/api/boards/find", json={"websites": "zeta.in\nquiet.io"}).json()
+    assert r["results"] == [{"website": "zeta.in", "boards": [{"board": "lever:zeta", "jobs": 2}]},
+                            {"website": "quiet.io", "boards": []}]
+    assert client.post("/api/boards/find", json={"websites": " "}).status_code == 422
+    assert client.post("/api/boards/find", json={"websites": "\n".join(f"a{i}.com" for i in range(16))}).status_code == 422
+
+class _Ctx:
+    def __init__(self, web): self.web = web
+    def __enter__(self): return self.web
+    def __exit__(self, *a): return False
