@@ -1,0 +1,32 @@
+# Finds new jobs on a schedule. Render's free plan sleeps when nobody uses it, so the app can't
+# run its own timer there; this wakes it up and asks it to search.
+# Needs two repository secrets (GitHub > Settings > Secrets and variables > Actions):
+#   SCOUT_URL    e.g. https://opportunity-scout.onrender.com
+#   CRON_SECRET  the same value as CRON_SECRET in Render
+name: Find new jobs
+
+on:
+  schedule:
+    - cron: "30 1,7,13,19 * * *"   # every 6 hours (07:00, 13:00, 19:00, 01:00 India time)
+  workflow_dispatch:               # lets you run it by hand from the Actions tab
+
+jobs:
+  scout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Wake the app and find new jobs
+        env:
+          SCOUT_URL: ${{ secrets.SCOUT_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$SCOUT_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "Add the SCOUT_URL and CRON_SECRET repository secrets first."; exit 1
+          fi
+          # A sleeping free app takes about a minute to wake, so wait for it before searching.
+          for i in 1 2 3 4 5 6; do
+            curl -fsS --max-time 90 "$SCOUT_URL/healthz" && break
+            echo "Waiting for the app to wake up ($i)..."; sleep 20
+          done
+          curl -fsS --max-time 300 -X POST "$SCOUT_URL/api/cron/scout" \
+            -H "Authorization: Bearer $CRON_SECRET"

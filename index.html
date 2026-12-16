@@ -2,884 +2,1105 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1f6b55">
   <title>Opportunity Scout</title>
-  <link href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <style>
+    /* Mobile first: the base styles are for a phone held in one hand.
+       The min-width queries at the bottom add the wider layouts. */
     :root {
       color-scheme: light;
-      --bg: #f3f6f4;
+      --bg: #f4f6f5;
       --panel: #fff;
-      --ink: #1b302a;
-      --muted: #64746e;
-      --line: #dce5e0;
-      --accent: #216b57;
-      --accent-soft: #e6f2ed;
+      --ink: #1b2a25;
+      --muted: #5f6f69;
+      --line: #dde5e1;
+      --accent: #1f6b55;
+      --accent-soft: #e4f1ec;
+      --warn-soft: #fff6e0;
       --danger: #a33d35;
-      --shadow: 0 8px 24px rgb(23 48 40 / 5%);
+      --tap: 44px;                     /* smallest comfortable touch target */
+      --pad: 14px;
+      --safe-b: env(safe-area-inset-bottom, 0px);
+      --dock: calc(68px + var(--safe-b)); /* room kept for the bottom action bar */
     }
     @media (prefers-color-scheme: dark) {
       :root {
         color-scheme: dark;
-        --bg: #111a17;
-        --panel: #19241f;
-        --ink: #e7efeb;
-        --muted: #9aaca4;
-        --line: #304139;
-        --accent: #69c5a5;
-        --accent-soft: #20372e;
+        --bg: #101815;
+        --panel: #17221e;
+        --ink: #e6eeea;
+        --muted: #9aaaa3;
+        --line: #2d3c36;
+        --accent: #6cc6a6;
+        --accent-soft: #1d342b;
+        --warn-soft: #3a3120;
         --danger: #ff958c;
-        --shadow: 0 8px 24px rgb(0 0 0 / 15%);
       }
     }
     * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
     body {
-      margin: 0;
-      background: var(--bg);
-      color: var(--ink);
-      font: 14px/1.5 "Public Sans", system-ui, sans-serif;
+      margin: 0; padding-bottom: var(--dock);
+      background: var(--bg); color: var(--ink);
+      font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+      -webkit-tap-highlight-color: transparent;
     }
-    button, input, textarea, select { font: inherit; }
-    button, a, select, input, textarea { -webkit-tap-highlight-color: transparent; }
+    /* 16px on inputs stops iPhones zooming the page when a field is tapped. */
+    button, input, textarea, select { font: inherit; font-size: 16px; color: inherit; }
     button, .button {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 7px;
-      min-height: 38px;
-      padding: 8px 13px;
-      border: 1px solid var(--accent);
-      border-radius: 8px;
-      background: var(--accent);
-      color: var(--panel);
-      font-weight: 650;
-      text-decoration: none;
-      cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      min-height: var(--tap); padding: 8px 16px;
+      border: 1px solid var(--accent); border-radius: 10px;
+      background: var(--accent); color: var(--panel);
+      font-weight: 600; text-decoration: none; cursor: pointer;
+      touch-action: manipulation;
     }
-    button:hover, .button:hover { filter: brightness(1.08); }
-    button:disabled { opacity: .55; cursor: not-allowed; }
-    button.secondary, .button.secondary {
-      background: var(--panel);
-      color: var(--accent);
-    }
-    button.subtle {
-      border-color: var(--line);
-      background: transparent;
-      color: var(--ink);
-    }
-    button:focus-visible, a:focus-visible, input:focus-visible,
-    textarea:focus-visible, select:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 2px;
-    }
-    .topbar {
-      position: sticky;
-      z-index: 3;
-      top: 0;
-      border-bottom: 1px solid var(--line);
-      background: var(--panel);
-    }
-    .topbar-inner {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      max-width: 1800px;
-      min-height: 70px;
-      margin: auto;
-      padding: 12px 24px;
-    }
-    .brand-mark {
-      display: grid;
-      width: 38px;
-      height: 38px;
-      place-items: center;
-      border-radius: 11px;
-      background: var(--accent-soft);
-      color: var(--accent);
-      font-size: 19px;
-      font-weight: 800;
-    }
-    .brand-copy { margin-right: auto; }
-    .brand-copy h1 { margin: 0; font-size: 17px; line-height: 1.25; }
-    .brand-copy p { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
-    #msg { max-width: 340px; color: var(--muted); font-size: 12px; }
-    #msg.error { color: var(--danger); }
-    .shell { max-width: 1800px; margin: auto; padding: 26px 24px 40px; }
-    .page-heading {
-      display: flex;
-      align-items: end;
-      justify-content: space-between;
-      gap: 16px;
-      margin-bottom: 18px;
-    }
-    .page-heading h2 { margin: 0; font-size: 24px; letter-spacing: -.04em; }
-    .page-heading p { margin: 4px 0 0; color: var(--muted); }
-    .toolbar {
-      display: grid;
-      grid-template-columns: minmax(220px, 1fr) minmax(150px, 210px) minmax(150px, 210px) auto auto;
-      gap: 10px;
-      align-items: center;
-      margin-bottom: 12px;
-      padding: 12px;
-      border: 1px solid var(--line);
-      border-radius: 12px;
-      background: var(--panel);
-      box-shadow: var(--shadow);
-    }
+    button:active, .button:active { transform: translateY(1px); }
+    button:disabled { opacity: .5; cursor: wait; }
+    .secondary { background: var(--panel) !important; color: var(--accent) !important; }
+    .plain { border-color: var(--line); background: transparent; color: var(--ink); }
+    .small { min-height: 38px; padding: 6px 12px; font-size: 14px; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     input, textarea, select {
-      width: 100%;
-      min-height: 39px;
-      padding: 8px 10px;
-      border: 1px solid var(--line);
-      border-radius: 8px;
-      background: var(--bg);
-      color: var(--ink);
+      width: 100%; min-height: var(--tap); padding: 9px 11px;
+      border: 1px solid var(--line); border-radius: 10px; background: var(--bg);
     }
-    input::placeholder, textarea::placeholder { color: var(--muted); opacity: .8; }
-    .search-wrap { position: relative; }
-    .search-wrap input { padding-left: 35px; }
-    .search-icon { position: absolute; top: 9px; left: 12px; color: var(--muted); }
-    .selection-bar {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-      margin-bottom: 16px;
-      padding: 10px 12px;
-      border: 1px solid var(--line);
-      border-radius: 10px;
-      background: var(--accent-soft);
+    textarea { min-height: 100px; resize: vertical; }
+    input[type=checkbox], input[type=radio] { width: 22px; height: 22px; min-height: 22px; margin: 0; flex: none; accent-color: var(--accent); }
+    label { display: block; margin: 14px 0 4px; font-size: 14px; font-weight: 600; }
+    .hint { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+    code { overflow-wrap: anywhere; }
+    [hidden] { display: none !important; }
+
+    /* ---------- header ---------- */
+    header {
+      position: sticky; top: 0; z-index: 3;
+      padding-top: env(safe-area-inset-top, 0px);
+      background: var(--panel); border-bottom: 1px solid var(--line);
     }
-    .selection-bar[hidden] { display: none; }
-    .selection-count { margin-right: auto; font-weight: 650; }
-    .selection-bar select { width: auto; min-width: 145px; background: var(--panel); }
-    .board {
-      display: grid;
-      grid-auto-columns: minmax(275px, 1fr);
-      grid-auto-flow: column;
-      gap: 14px;
-      overflow-x: auto;
-      padding: 2px 2px 16px;
-      align-items: start;
+    .bar { display: flex; align-items: center; gap: 6px; max-width: 1000px; margin: auto; padding: 8px var(--pad); }
+    .bar h1 { flex: 1; min-width: 0; margin: 0; font-size: 17px; line-height: 1.25; }
+    .bar h1 small { display: block; overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+    .bar .secondary { min-height: 38px; padding: 6px 10px; font-size: 14px; border-color: var(--line); }
+    .wide-only { display: none; }
+    /* The main action sits at the bottom, where a thumb reaches it. */
+    #scout {
+      position: fixed; z-index: 3; left: var(--pad); right: var(--pad); bottom: calc(12px + var(--safe-b));
+      min-height: 48px; box-shadow: 0 6px 20px rgb(0 0 0 / 22%);
     }
-    .column {
-      min-height: 250px;
-      padding: 12px;
-      border: 1px solid var(--line);
-      border-radius: 12px;
-      background: color-mix(in srgb, var(--panel) 64%, var(--bg));
-    }
-    .column-heading {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      margin: 0 0 12px;
-      font-size: 13px;
-    }
-    .column-count {
-      display: grid;
-      min-width: 24px;
-      height: 24px;
-      padding: 0 6px;
-      place-items: center;
-      border-radius: 99px;
-      background: var(--accent-soft);
-      color: var(--accent);
-      font-size: 12px;
-    }
-    .job-card {
-      margin-bottom: 10px;
-      padding: 13px;
-      border: 1px solid var(--line);
-      border-radius: 10px;
-      background: var(--panel);
-      box-shadow: var(--shadow);
-    }
-    .card-top, .card-meta, .card-actions, .field-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    .card-top { margin-bottom: 10px; }
-    .select-job { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }
-    .select-job input { width: 16px; min-height: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
-    .details-button { min-height: 30px; padding: 4px 8px; font-size: 12px; }
-    .job-title {
-      display: block;
-      margin: 0 0 3px;
-      padding: 0;
-      border: 0;
-      background: none;
-      color: var(--ink);
-      font-size: 15px;
-      font-weight: 700;
-      line-height: 1.35;
-      text-align: left;
+    main { max-width: 1000px; margin: auto; padding: var(--pad); }
+
+    /* ---------- messages: a toast so it is seen even inside a dialog ---------- */
+    #msg {
+      position: fixed; z-index: 5; top: calc(8px + env(safe-area-inset-top, 0px)); left: 8px; right: 8px;
+      max-width: 560px; margin: 0 auto; padding: 12px 40px 12px 14px;
+      border: 1px solid var(--line); border-radius: 12px;
+      background: var(--accent-soft); box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
       cursor: pointer;
     }
-    .job-title:hover { color: var(--accent); }
-    .card-meta { justify-content: flex-start; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
-    .card-meta span + span::before { content: "·"; margin-right: 7px; color: var(--line); }
-    .posting-link, .text-link { color: var(--accent); font-size: 12px; font-weight: 600; text-decoration: none; }
-    .posting-link { display: inline-block; margin: 9px 0 11px; }
-    .card-field { margin-top: 9px; }
-    .card-field label, #settings label { display: block; margin-bottom: 4px; color: var(--muted); font-size: 11px; font-weight: 650; }
-    .card-actions { justify-content: flex-start; flex-wrap: wrap; margin-top: 9px; }
-    .card-actions button { min-height: 32px; padding: 5px 9px; font-size: 12px; }
-    .card-field textarea { min-height: 100px; resize: vertical; font-size: 12px; }
-    .empty-column { padding: 18px 8px; color: var(--muted); font-size: 12px; text-align: center; }
-    .empty-results {
-      grid-column: 1 / -1;
-      padding: 42px 20px;
-      border: 1px dashed var(--line);
-      border-radius: 12px;
-      color: var(--muted);
-      text-align: center;
+    #msg::after { content: "×"; position: absolute; top: 8px; right: 14px; font-size: 20px; line-height: 1; color: var(--muted); }
+    #msg.error { background: var(--warn-soft); color: var(--danger); }
+
+    /* ---------- getting started ---------- */
+    .setup { margin-bottom: 16px; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
+    .setup h2 { margin: 0 0 6px; font-size: 16px; }
+    .setup ol { margin: 0; padding: 0; list-style: none; }
+    .setup li { display: grid; grid-template-columns: 28px 1fr; gap: 6px 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+    .setup li:first-child { border-top: 0; }
+    .tick { display: grid; width: 26px; height: 26px; place-items: center; border-radius: 50%; border: 1px solid var(--line); font-size: 13px; }
+    .done .tick { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+    .setup li span.text { min-width: 0; overflow-wrap: anywhere; }
+    .setup li .hint { margin: 2px 0 0; }
+    .setup li button, .setup li .button { grid-column: 2; justify-self: start; }
+
+    /* ---------- tabs: one row that scrolls sideways ---------- */
+    .tabs {
+      display: flex; gap: 6px; margin: 0 calc(-1 * var(--pad)) 10px; padding: 2px var(--pad);
+      overflow-x: auto; scroll-snap-type: x proximity; scroll-padding-inline: var(--pad); scrollbar-width: none;
     }
-    #settings {
-      margin: 0 0 18px;
-      padding: 18px;
-      border: 1px solid var(--line);
-      border-radius: 12px;
-      background: var(--panel);
+    .tabs::-webkit-scrollbar { display: none; }
+    .tabs button {
+      flex: none; scroll-snap-align: start; min-height: 40px; padding: 6px 14px;
+      border-color: var(--line); border-radius: 99px; background: var(--panel); color: var(--ink); font-weight: 500;
     }
-    #settings[hidden] { display: none; }
-    .settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; }
-    #settings textarea { min-height: 90px; }
-    .settings-actions { margin-top: 12px; }
+    .tabs button[aria-selected="true"] { border-color: var(--accent); background: var(--accent); color: var(--panel); }
+    .tabs b { margin-left: 2px; font-weight: 600; opacity: .75; }
+
+    /* ---------- filters: search on top, two selects side by side ---------- */
+    .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+    .filters #search { grid-column: 1 / -1; }
+    .filters select { min-width: 0; padding-right: 6px; font-size: 14px; }
+
+    /* ---------- selection bar: replaces the bottom button while jobs are picked ---------- */
+    .bulk {
+      position: fixed; z-index: 4; left: 0; right: 0; bottom: 0;
+      display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: center;
+      padding: 10px var(--pad) calc(10px + var(--safe-b));
+      border-top: 1px solid var(--line); background: var(--panel); box-shadow: 0 -6px 20px rgb(0 0 0 / 14%);
+    }
+    .bulk strong { font-size: 15px; }
+    .bulk strong { grid-area: 1 / 1; }
+    #bulk-clear { grid-area: 1 / 2; justify-self: end; min-height: 36px; }
+    #bulk-prepare { grid-area: 2 / 1; }
+    #bulk-skip { grid-area: 2 / 2; }
+    .bulk:has(#bulk-skip[hidden]) #bulk-prepare { grid-column: 1 / -1; }
+    body:has(#bulk:not([hidden])) { padding-bottom: calc(150px + var(--safe-b)); }
+
+    /* ---------- job cards ---------- */
+    .job {
+      display: grid; grid-template-columns: 22px 1fr; gap: 10px 12px;
+      margin-bottom: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel);
+    }
+    .job .pick { margin-top: 2px; }
+    .job-main { min-width: 0; }
+    .job h3 { margin: 0; font-size: 16px; line-height: 1.3; overflow-wrap: anywhere; }
+    .meta { margin: 3px 0 0; color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+    .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; font-size: 13px; }
+    .tag { padding: 2px 9px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); }
+    .actions { grid-column: 1 / -1; display: flex; gap: 8px; }
+    .actions button { flex: 1; }
+    .facts { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0 0; padding: 0; list-style: none; font-size: 14px; }
+    .facts li { color: var(--muted); }
+    .facts b { color: var(--ink); font-weight: 600; }
+    .facts .pay b { color: var(--accent); }
+    .job details { margin-top: 6px; border: 0; padding: 0; }
+    .job summary { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--accent); font-size: 14px; }
+    .more { margin-top: 4px; padding: 12px; border-radius: 10px; background: var(--bg); font-size: 14px; }
+    /* Label above value on a phone; side by side when there is room. */
+    .more dl { display: grid; grid-template-columns: 1fr; gap: 0; margin: 0 0 10px; }
+    .more dt { margin-top: 8px; color: var(--muted); font-size: 13px; }
+    .more dt:first-child { margin-top: 0; }
+    .more dd { margin: 0; overflow-wrap: anywhere; }
+    .more .description { max-height: 50vh; overflow: auto; margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--line); }
+    .more a, .site a, .meta a, .hint a { color: var(--accent); overflow-wrap: anywhere; }
+    .empty { padding: 40px 20px; border: 1px dashed var(--line); border-radius: 14px; color: var(--muted); text-align: center; }
+
+    /* ---------- test job sites ---------- */
+    .site { margin-bottom: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; }
+    .site h3 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; font-size: 16px; }
+    .badge { padding: 1px 9px; border-radius: 99px; font-size: 12px; font-weight: 600; }
+    .badge.ok { background: var(--accent-soft); color: var(--accent); }
+    .badge.warn { background: var(--warn-soft); color: var(--danger); }
+    /* Sample jobs: one small card per job on a phone, a table when wide. */
+    .site table { width: 100%; margin-top: 8px; border-collapse: collapse; font-size: 14px; }
+    .site table, .site tbody, .site tr, .site td { display: block; }
+    .site tr:first-child { display: none; }
+    .site tr { padding: 8px 0; border-top: 1px solid var(--line); }
+    .site td { padding: 1px 0; }
+    .site td:first-child { font-weight: 600; }
+    .site td[data-label]:not(:first-child)::before { content: attr(data-label) ": "; color: var(--muted); }
+    .site th { color: var(--muted); font-weight: 600; }
+
+    /* ---------- keys ---------- */
+    .key { padding: 12px 0; border-top: 1px solid var(--line); }
+    .key:first-of-type { border-top: 0; }
+    .key label { margin-top: 0; }
+    .key .state { font-size: 14px; color: var(--muted); }
+    .key .state.on { color: var(--accent); font-weight: 600; }
+    .key-group { margin: 16px 0 2px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+
+    /* ---------- dialogs: full-screen sheets on a phone ---------- */
     dialog {
-      width: min(680px, calc(100vw - 28px));
-      max-height: min(80vh, 760px);
-      padding: 0;
-      overflow: hidden;
-      border: 1px solid var(--line);
-      border-radius: 14px;
-      background: var(--panel);
-      color: var(--ink);
-      box-shadow: 0 24px 80px rgb(0 0 0 / 24%);
+      width: 100%; max-width: 100%; height: 100%; max-height: 100%; height: 100dvh; max-height: 100dvh;
+      margin: 0; padding: 0; border: 0; border-radius: 0;
+      background: var(--panel); color: var(--ink); overscroll-behavior: contain;
     }
-    dialog::backdrop { background: rgb(8 20 15 / 58%); backdrop-filter: blur(2px); }
-    .dialog-head { display: flex; justify-content: space-between; gap: 16px; padding: 18px 20px; border-bottom: 1px solid var(--line); }
-    .dialog-head h2 { margin: 0; font-size: 19px; line-height: 1.3; }
-    .dialog-head p { margin: 5px 0 0; color: var(--muted); font-size: 13px; }
-    .dialog-content { padding: 18px 20px; overflow: auto; }
-    .dialog-content h3 { margin: 0 0 8px; font-size: 13px; }
-    .description { margin: 0; color: var(--ink); font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .dialog-actions { margin-top: 18px; }
-    .status-pill { padding: 4px 9px; border: 1px solid var(--line); border-radius: 99px; color: var(--muted); font-size: 11px; white-space: nowrap; }
-    .status-pill b { color: var(--ink); font-weight: 650; }
-    .source-checks { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 8px 0 4px; }
-    .source-checks label { display: inline-flex !important; align-items: center; gap: 6px; margin: 0 !important; color: var(--ink) !important; font-size: 13px !important; font-weight: 500 !important; }
-    .source-checks input { width: 16px; min-height: 16px; height: 16px; accent-color: var(--accent); }
-    .settings-grid .wide { grid-column: 1 / -1; }
-    .hint { margin: 2px 0 10px; color: var(--muted); font-size: 11px; }
-    .contact-picker { margin-top: 6px; }
-    .contact-picker select { font-size: 12px; }
-    .contact-note { margin: 5px 0 0; color: var(--muted); font-size: 11px; }
-    .mode-row { display: grid; grid-template-columns: 1.15fr 1fr; gap: 8px; }
-    .mode-row select, .mode-row input { padding-left: 8px; padding-right: 4px; font-size: 13px; }
-    .field-row button { flex: none; white-space: nowrap; }
-    .loc { color: var(--muted); font-size: 12px; }
-    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
-    @media (max-width: 900px) {
-      .toolbar { grid-template-columns: minmax(180px, 1fr) minmax(140px, 1fr) minmax(140px, 1fr); }
-      .toolbar > :nth-child(4), .toolbar > :nth-child(5) { width: 100%; }
+    dialog::backdrop { background: rgb(0 0 0 / 45%); }
+    .dlg-head {
+      position: sticky; top: 0; z-index: 2; display: flex; gap: 12px; justify-content: space-between; align-items: flex-start;
+      padding: calc(12px + env(safe-area-inset-top, 0px)) var(--pad) 12px;
+      border-bottom: 1px solid var(--line); background: var(--panel);
     }
-    @media (max-width: 600px) {
-      .topbar-inner { min-height: 62px; padding: 10px 14px; gap: 8px; }
-      .brand-mark { width: 34px; height: 34px; }
-      .brand-copy p { display: none; }
-      #msg { order: 5; flex-basis: 100%; max-width: none; }
-      .topbar-inner button { min-height: 34px; padding: 6px 9px; font-size: 12px; }
-      .shell { padding: 20px 14px 28px; }
-      .page-heading { align-items: flex-start; flex-direction: column; }
-      .page-heading h2 { font-size: 21px; }
-      .toolbar { grid-template-columns: 1fr 1fr; padding: 9px; gap: 8px; }
-      .search-wrap { grid-column: 1 / -1; }
-      .toolbar > :nth-child(4), .toolbar > :nth-child(5) { width: auto; }
-      .board { grid-auto-columns: minmax(260px, 86vw); gap: 10px; }
-      .settings-grid { grid-template-columns: 1fr; }
-      .selection-bar select { flex: 1; }
+    .dlg-head > div { min-width: 0; }
+    .dlg-head h2 { margin: 0; font-size: 18px; line-height: 1.3; overflow-wrap: anywhere; }
+    .dlg-head button { flex: none; }
+    .dlg-body { padding: 4px var(--pad) calc(20px + var(--safe-b)); }
+    .step { margin-top: 18px; padding-top: 4px; }
+    .step h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; }
+    .step h3 .num { display: grid; width: 26px; height: 26px; place-items: center; border-radius: 50%; background: var(--accent); color: var(--panel); font-size: 13px; }
+    .row { display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
+    .row > div { flex: 1; }
+    .contact-list { margin-top: 8px; }
+    .contact-list label { display: flex; align-items: flex-start; gap: 10px; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; font-weight: 400; cursor: pointer; }
+    .contact-list label:has(:checked) { border-color: var(--accent); background: var(--accent-soft); }
+    .contact-list label + label { margin-top: 6px; }
+    .contact-list span { min-width: 0; overflow-wrap: anywhere; }
+    .contact-list small { display: block; color: var(--muted); }
+    #e-draft { min-height: 45vh; }
+    .description { white-space: pre-wrap; overflow-wrap: anywhere; }
+    details { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 4px; }
+    summary { display: flex; align-items: center; min-height: var(--tap); font-weight: 600; cursor: pointer; }
+    summary { list-style: none; }
+    summary::-webkit-details-marker { display: none; }
+    summary::before { content: "▸"; display: inline-block; width: 1em; margin-right: 4px; transition: transform .15s; }
+    details[open] > summary::before { transform: rotate(90deg); }
+    .checks { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+    .checks label { display: inline-flex; align-items: center; gap: 8px; min-height: var(--tap); margin: 0; font-weight: 400; }
+    .dlg-foot { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    .dlg-foot button { flex: 1 1 auto; }
+    /* Save / Cancel stay on screen while scrolling a long settings form. */
+    .dlg-foot.sticky {
+      position: sticky; bottom: 0; z-index: 1; margin: 18px calc(-1 * var(--pad)) calc(-20px - var(--safe-b));
+      padding: 10px var(--pad) calc(10px + var(--safe-b)); border-top: 1px solid var(--line); background: var(--panel);
+    }
+    .narrow { width: 120px; }
+
+    /* ---------- larger phones / small tablets ---------- */
+    @media (min-width: 560px) {
+      .row { flex-direction: row; align-items: flex-end; }
+      .key .row { align-items: center; }
+      .key .state { min-width: 140px; }
+      .more dl { grid-template-columns: max-content 1fr; gap: 4px 14px; }
+      .more dt { margin-top: 0; }
+      .dlg-foot button { flex: 0 0 auto; }
+      .actions { justify-content: flex-end; }
+      .actions button { flex: 0 0 auto; }
+    }
+
+    /* ---------- tablet and desktop ---------- */
+    @media (min-width: 820px) {
+      :root { --pad: 20px; --dock: 0px; }
+      body { font-size: 15px; }
+      button, input, textarea, select { font-size: 15px; }
+      .small { min-height: 34px; padding: 4px 12px; font-size: 13px; }
+      .wide-only { display: inline; }
+      .bar { gap: 10px; padding: 12px var(--pad); }
+      .bar h1 { font-size: 18px; }
+      .bar h1 small { font-size: 13px; }
+      .bar .secondary { min-height: 40px; padding: 8px 14px; border-color: var(--accent); }
+      #scout { position: static; min-height: 40px; box-shadow: none; }
+
+      .tabs { flex-wrap: wrap; margin: 0 0 12px; padding: 0; overflow: visible; }
+      .filters { display: flex; gap: 10px; margin-bottom: 14px; }
+      .filters #search { flex: 1; }
+      .filters select { width: 200px; font-size: 15px; }
+      .filters #exp-filter { width: 250px; }
+
+      .bulk {
+        position: static; display: flex; flex-wrap: wrap; margin-bottom: 14px; padding: 10px 14px;
+        border: 0; border-radius: 12px; background: var(--accent-soft); box-shadow: none;
+      }
+      .bulk strong { margin-right: auto; }
+      .bulk > * { grid-area: auto !important; }
+      body:has(#bulk:not([hidden])) { padding-bottom: 0; }
+
+      .job { grid-template-columns: 18px 1fr auto; gap: 14px; padding: 14px 16px; border-radius: 12px; }
+      .job .pick { width: 18px; height: 18px; min-height: 18px; margin-top: 3px; }
+      .actions { grid-column: auto; flex-wrap: wrap; align-items: flex-start; }
+      .job summary { min-height: 0; font-size: 13px; }
+      .more .description { max-height: 320px; }
+
+      .site table { display: table; font-size: 13px; }
+      .site tbody { display: table-row-group; }
+      .site tr, .site tr:first-child { display: table-row; padding: 0; }
+      .site td, .site th { display: table-cell; padding: 5px 6px; border-top: 1px solid var(--line); text-align: left; vertical-align: top; }
+      .site td:first-child { font-weight: 400; }
+      .site td[data-label]:not(:first-child)::before { content: none; }
+      .table-wrap { overflow-x: auto; }
+
+      dialog {
+        width: min(720px, calc(100vw - 48px)); height: auto; max-height: 90vh; margin: auto;
+        border: 1px solid var(--line); border-radius: 16px;
+      }
+      #sites-dlg { width: min(980px, calc(100vw - 48px)); }
+      .dlg-head { padding: 16px var(--pad); }
+      .dlg-body { padding: 4px var(--pad) 20px; }
+      .dlg-foot.sticky { justify-content: flex-end; margin-bottom: -20px; padding-bottom: 12px; }
+      #e-draft { min-height: 260px; }
+      details { margin-top: 14px; padding-top: 10px; }
+      summary { min-height: 0; }
+      .checks label { min-height: 0; margin: 4px 0; }
+      input[type=checkbox], input[type=radio] { width: 16px; height: 16px; min-height: 16px; }
+    }
+
+    @media (hover: hover) {
+      button:hover, .button:hover { filter: brightness(1.08); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { scroll-behavior: auto !important; transition: none !important; }
     }
   </style>
 </head>
 <body>
-  <header class="topbar">
-    <div class="topbar-inner">
-      <div class="brand-mark" aria-hidden="true">O</div>
-      <div class="brand-copy">
-        <h1>Opportunity Scout</h1>
-        <p>Find openings, find who's hiring, send a personal note</p>
-      </div>
-      <span id="msg" role="status" aria-live="polite"></span>
-      <span id="status-pill" class="status-pill" hidden></span>
-      <button id="settings-toggle" class="secondary" type="button" aria-expanded="false">Settings</button>
-      <button id="scout-button" type="button">Scout now</button>
+  <header>
+    <div class="bar">
+      <h1>Opportunity Scout <small id="ai-line">Find jobs, find who to email, write a personal note</small></h1>
+      <button id="open-sites" class="secondary" type="button" aria-label="Test job sites">Test<span class="wide-only">&nbsp;job</span>&nbsp;sites</button>
+      <button id="open-settings" class="secondary" type="button">Settings</button>
+      <button id="scout" type="button">Find new jobs</button>
     </div>
   </header>
 
-  <main class="shell">
-    <div class="page-heading">
-      <div>
-        <h2>Opportunities</h2>
-        <p>Search your saved jobs, review details, and keep your pipeline moving.</p>
-      </div>
+  <main>
+    <p id="msg" role="status" aria-live="polite" hidden></p>
+
+    <section id="setup" class="setup" hidden>
+      <h2>Getting started</h2>
+      <ol>
+        <li id="s-profile"><span class="tick">1</span><span class="text">Tell us about you and your organisation
+          <p class="hint">The emails only use facts you write here.</p></span>
+          <button class="secondary small" data-open="settings" type="button">Open settings</button></li>
+        <li id="s-ai"><span class="tick">2</span><span class="text">Set up the AI that writes emails
+          <p class="hint">Free and open source: install <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a>, then run <code>ollama pull llama3.2</code>. Or paste a free Gemini key in Settings → Keys and connections.</p></span>
+          <button class="secondary small" data-open="keys" type="button">Add a key</button></li>
+        <li id="s-gmail"><span class="tick">3</span><span class="text">Connect Gmail (optional)
+          <p class="hint" id="s-gmail-hint">Put credentials.json next to app.py. See the README. Without it you can copy the email instead.</p></span>
+          <a id="s-gmail-connect" class="button secondary small" href="/auth/gmail" hidden>Connect Gmail</a></li>
+        <li id="s-jobs"><span class="tick">4</span><span class="text">Find your first jobs</span>
+          <button class="small" data-open="scout" type="button">Find new jobs</button></li>
+      </ol>
+    </section>
+
+    <nav id="tabs" class="tabs" role="tablist" aria-label="Job stage"></nav>
+    <div class="filters">
+      <input id="search" type="search" placeholder="Search by job title, company or city…" aria-label="Search jobs">
+      <select id="exp-filter" aria-label="Filter by experience asked for"></select>
+      <select id="source-filter" aria-label="Filter by job site"><option value="">All job sites</option></select>
     </div>
 
-    <section id="settings" aria-label="Opportunity Scout settings" hidden>
-      <div class="settings-grid">
+    <section id="bulk" class="bulk" hidden aria-label="Selected jobs">
+      <strong id="bulk-count"></strong>
+      <button id="bulk-prepare" type="button">Find contacts and write emails</button>
+      <button id="bulk-skip" class="secondary" type="button">Not interested</button>
+      <button id="bulk-clear" class="plain" type="button">Clear</button>
+    </section>
+
+    <section id="list" aria-live="polite"></section>
+  </main>
+
+  <!-- One job: details, contact, email -->
+  <dialog id="email-dlg" aria-labelledby="e-title">
+    <div class="dlg-head">
+      <div>
+        <h2 id="e-title"></h2>
+        <p id="e-meta" class="meta"></p>
+      </div>
+      <button class="plain small" data-close type="button">Close</button>
+    </div>
+    <div class="dlg-body">
+      <details id="e-desc-box">
+        <summary>Read the job post</summary>
+        <p id="e-desc" class="description"></p>
+        <a id="e-link" class="button secondary small" target="_blank" rel="noopener noreferrer">Open the original posting ↗</a>
+      </details>
+
+      <div class="step">
+        <h3><span class="num">1</span> Who to email</h3>
+        <div class="row">
+          <div>
+            <label for="e-domain">Company website</label>
+            <input id="e-domain" placeholder="company.com">
+          </div>
+          <button id="e-find" class="secondary" type="button">Find contacts</button>
+        </div>
+        <p class="hint">We read the job post and the company's own website for HR emails. Free, no account needed.</p>
+        <div id="e-contacts" class="contact-list"></div>
+        <div class="row">
+          <div>
+            <label for="e-to">Send to</label>
+            <input id="e-to" type="email" placeholder="name@company.com">
+          </div>
+          <div>
+            <label for="e-name">Their first name (optional)</label>
+            <input id="e-name" placeholder="Priya">
+          </div>
+        </div>
+      </div>
+
+      <div class="step">
+        <h3><span class="num">2</span> Write the email</h3>
+        <div class="row">
+          <div>
+            <label for="e-mode">What are you asking for?</label>
+            <select id="e-mode">
+              <option value="placement">Placement: offer students for this role</option>
+              <option value="collaboration">Collaboration: propose a partnership</option>
+            </select>
+          </div>
+          <div>
+            <label for="e-note">Anything personal to mention? (optional)</label>
+            <input id="e-note" placeholder="e.g. met their CTO at a meetup">
+          </div>
+        </div>
+        <div class="dlg-foot" style="justify-content:flex-start">
+          <button id="e-write" class="secondary" type="button">Write email with AI</button>
+        </div>
+        <label for="e-draft">Email (first line is the subject). Read and edit before sending.</label>
+        <textarea id="e-draft" placeholder="Click “Write email with AI”, or type your own."></textarea>
+      </div>
+
+      <div class="step">
+        <h3><span class="num">3</span> Send it</h3>
+        <p class="hint">Nothing is sent automatically. It goes to your Gmail drafts, where you send it yourself.</p>
+        <div class="dlg-foot" style="justify-content:flex-start">
+          <button id="e-gmail" type="button">Save to Gmail drafts</button>
+          <button id="e-copy" class="secondary" type="button">Copy email</button>
+          <button id="e-sent" class="plain" type="button">I sent it myself</button>
+        </div>
+        <p id="e-gmail-hint" class="hint" hidden>Gmail isn't connected yet, so use Copy email instead<span class="gmail-connect-link" hidden>, or <a href="/auth/gmail">connect Gmail</a></span>.</p>
+      </div>
+
+      <details>
+        <summary>Move this job to another stage</summary>
+        <select id="e-stage" aria-label="Stage"></select>
+      </details>
+    </div>
+  </dialog>
+
+  <!-- Test job sites -->
+  <dialog id="sites-dlg" aria-labelledby="sites-title">
+    <div class="dlg-head">
+      <div>
+        <h2 id="sites-title">Test job sites</h2>
+        <p id="sites-meta" class="meta">Checks every job site live, right now. Nothing is saved.</p>
+      </div>
+      <button class="plain small" data-close type="button">Close</button>
+    </div>
+    <div class="dlg-body" id="sites-body"></div>
+  </dialog>
+
+  <!-- Settings -->
+  <dialog id="settings-dlg" aria-labelledby="set-title">
+    <div class="dlg-head">
+      <h2 id="set-title">Settings</h2>
+      <button class="plain small" data-close type="button">Close</button>
+    </div>
+    <div class="dlg-body">
+      <label for="profile">About you and your organisation</label>
+      <textarea id="profile"></textarea>
+      <p class="hint">Replace the [brackets]. Include your name and sign-off. The AI uses only these facts.</p>
+
+      <div class="row">
         <div>
-          <label for="roles">Roles to match in job titles (one per line)</label>
+          <label for="roles">Jobs to look for (one per line)</label>
           <textarea id="roles"></textarea>
         </div>
         <div>
-          <label for="locations">Locations (one per line)</label>
+          <label for="locations">Places (one per line)</label>
           <textarea id="locations"></textarea>
-          <p class="hint">A city or country matches postings that mention it. "Remote" matches roles open worldwide. Leave empty for anywhere.</p>
-        </div>
-        <div class="wide">
-          <label>Job sites to search</label>
-          <div id="source-checks" class="source-checks"></div>
-          <p class="hint">Adzuna is the best of these for India. It needs a free key (ADZUNA_APP_ID and ADZUNA_APP_KEY in .env).</p>
-        </div>
-        <div class="wide">
-          <label for="boards">Company career boards (one per line, as type:slug)</label>
-          <textarea id="boards" placeholder="greenhouse:razorpay&#10;lever:cred&#10;ashby:notion&#10;workable:yourcompany&#10;smartrecruiters:Visa&#10;recruitee:yourcompany"></textarea>
-          <p class="hint">The slug is the company part of their jobs page address, e.g. jobs.lever.co/<b>cred</b>. Types: greenhouse, lever, ashby, workable, smartrecruiters, recruitee.</p>
-        </div>
-        <div class="wide">
-          <label for="profile">About you and your organisation (facts the AI may use; include your sign-off)</label>
-          <textarea id="profile"></textarea>
-        </div>
-        <div>
-          <label for="pitch-placement">Placement email: what you're offering</label>
-          <textarea id="pitch-placement"></textarea>
-        </div>
-        <div>
-          <label for="pitch-collaboration">Collaboration email: what you're proposing</label>
-          <textarea id="pitch-collaboration"></textarea>
-        </div>
-        <div class="wide">
-          <label for="style-sample">An email you wrote yourself (optional, so drafts sound like you)</label>
-          <textarea id="style-sample" placeholder="Paste a real email you sent that got a reply. Only its tone is copied, not its content."></textarea>
-        </div>
-        <div>
-          <label for="attach-placement">Attachments for placement emails (file paths, one per line)</label>
-          <textarea id="attach-placement" placeholder="files/student-profiles.pdf"></textarea>
-        </div>
-        <div>
-          <label for="attach-collaboration">Attachments for collaboration emails</label>
-          <textarea id="attach-collaboration" placeholder="files/navgurukul-partnership.pdf"></textarea>
-        </div>
-        <div>
-          <label for="default-mode">Default email type for new jobs</label>
-          <select id="default-mode">
-            <option value="placement">Placement (offer students for the role)</option>
-            <option value="collaboration">Collaboration (propose a partnership)</option>
-          </select>
         </div>
       </div>
-      <div class="settings-actions">
-        <button id="save-settings" type="button">Save settings</button>
-      </div>
-    </section>
+      <p class="hint">"Remote" means jobs open worldwide. Leave places empty to search everywhere.</p>
+      <label for="max-age">Only jobs posted in the last … days</label>
+      <input id="max-age" type="number" min="0" max="365" class="narrow">
+      <p class="hint">30 is a good default. 0 keeps every job, however old.</p>
+      <label for="max-exp">Skip jobs asking for more than … years of experience</label>
+      <input id="max-exp" type="number" min="0" max="30" class="narrow" placeholder="Keep all">
+      <p class="hint">For referring students, 1 or 2 works well. Leave empty to keep every job. Jobs that don't say are always kept.</p>
 
-    <section class="toolbar" aria-label="Search and filter jobs">
-      <label class="search-wrap">
-        <span class="search-icon" aria-hidden="true">⌕</span>
-        <span class="sr-only">Search jobs by title, company, or source</span>
-        <input id="search" type="search" placeholder="Search title, company, or source…" autocomplete="off">
-      </label>
-      <label>
-        <span class="sr-only">Filter by pipeline stage</span>
-        <select id="stage-filter" aria-label="Filter by pipeline stage">
-          <option value="">All stages</option>
+      <details id="keys-box">
+        <summary>Keys and connections</summary>
+        <p class="hint">Paste a key and click Save keys. It works straight away. <span id="keys-where">It's stored only on this computer, in the app's .env file.</span> Saved keys are never shown in full. To remove one, clear the box and tick “Remove”.</p>
+        <div id="keys-list"></div>
+        <div class="dlg-foot" style="justify-content:flex-start">
+          <button id="save-keys" class="secondary" type="button">Save keys</button>
+        </div>
+      </details>
+
+      <details>
+        <summary>What you offer in each email</summary>
+        <label for="pitch-placement">Placement email: what you're offering</label>
+        <textarea id="pitch-placement"></textarea>
+        <label for="pitch-collaboration">Collaboration email: what you're proposing</label>
+        <textarea id="pitch-collaboration"></textarea>
+        <label for="default-mode">Default email type</label>
+        <select id="default-mode">
+          <option value="placement">Placement</option>
+          <option value="collaboration">Collaboration</option>
         </select>
-      </label>
-      <label>
-        <span class="sr-only">Filter by job source</span>
-        <select id="source-filter" aria-label="Filter by job source">
-          <option value="">All sources</option>
-        </select>
-      </label>
-      <button id="select-visible" class="secondary" type="button">Select visible</button>
-      <a class="button secondary" href="/api/jobs/export.csv">Export CSV</a>
-    </section>
+        <label for="style-sample">An email you wrote yourself (optional)</label>
+        <textarea id="style-sample" placeholder="Paste a real email you sent. Only its tone is copied."></textarea>
+      </details>
 
-    <section id="selection-bar" class="selection-bar" aria-label="Bulk update selected jobs" hidden>
-      <span id="selection-count" class="selection-count"></span>
-      <label>
-        <span class="sr-only">Move selected jobs to stage</span>
-        <select id="bulk-stage" aria-label="Move selected jobs to stage"></select>
-      </label>
-      <button id="apply-bulk-stage" class="secondary" type="button">Move selected</button>
-      <button id="bulk-prepare" type="button">Find contacts and write drafts</button>
-      <button id="clear-selection" class="subtle" type="button">Clear selection</button>
-    </section>
+      <details>
+        <summary>Job sites</summary>
+        <div id="source-checks" class="checks"></div>
+        <label for="boards">Company careers pages (one per line)</label>
+        <textarea id="boards" placeholder="lever:cred&#10;greenhouse:razorpay"></textarea>
+        <p class="hint">If a company's jobs page is jobs.lever.co/<b>cred</b>, add <b>lever:cred</b>. Works for greenhouse, lever, ashby, workable, smartrecruiters, recruitee.</p>
+      </details>
 
-    <div id="board" class="board" aria-live="polite"></div>
-  </main>
+      <details>
+        <summary>Attachments</summary>
+        <label for="attach-placement">For placement emails (file paths, one per line)</label>
+        <textarea id="attach-placement" placeholder="files/student-profiles.pdf"></textarea>
+        <label for="attach-collaboration">For collaboration emails</label>
+        <textarea id="attach-collaboration" placeholder="files/partnership.pdf"></textarea>
+      </details>
 
-  <dialog id="details-dialog" aria-labelledby="detail-title">
-    <div class="dialog-head">
-      <div>
-        <h2 id="detail-title"></h2>
-        <p id="detail-meta"></p>
-      </div>
-      <button id="close-details" class="subtle" type="button" aria-label="Close job details">Close</button>
-    </div>
-    <div class="dialog-content">
-      <h3>Job description</h3>
-      <p id="detail-description" class="description"></p>
-      <div class="dialog-actions">
-        <a id="detail-link" class="button" target="_blank" rel="noopener noreferrer">Open original posting</a>
+      <details id="gmail-box">
+        <summary>Gmail</summary>
+        <p class="hint" id="gmail-state"></p>
+        <a class="button secondary small gmail-connect-link" href="/auth/gmail" hidden>Connect Gmail</a>
+      </details>
+
+      <p class="hint" id="logout-line" hidden><a href="/logout">Log out</a> of Opportunity Scout on this device.</p>
+
+      <div class="dlg-foot sticky">
+        <button class="plain" data-close type="button">Cancel</button>
+        <button id="save-settings" type="button">Save</button>
       </div>
     </div>
   </dialog>
 
   <script>
     const STAGES = ["Found", "Shortlisted", "Emailed", "Replied", "Interview", "Closed"];
-    const $ = (selector) => document.querySelector(selector);
-    const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
-      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
-    })[char]);
-    let allJobs = [];
-    const selectedIds = new Set();
+    const LABEL = { Found: "New", Shortlisted: "To email", Emailed: "Emailed", Replied: "Replied", Interview: "Interview", Closed: "Closed" };
+    const SOURCE_NAMES = { himalayas: "Himalayas", remotive: "Remotive", arbeitnow: "Arbeitnow", remoteok: "RemoteOK",
+      jobicy: "Jobicy", adzuna: "Adzuna (best for India, needs a free key)" };
+    const KIND = { "from job post": "from the job post", "hr mailbox": "HR inbox", "hr person": "HR person",
+      person: "person", "general inbox": "general inbox", guess: "guess, not confirmed", other: "" };
 
-    function say(message, isError = false) {
-      const status = $("#msg");
-      status.textContent = message;
-      status.classList.toggle("error", isError);
+    const $ = (s) => document.querySelector(s);
+    const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+    const safeURL = (v) => { try { const u = new URL(v); return /^https?:$/.test(u.protocol) ? u.href : ""; } catch { return ""; } };
+
+    let jobs = [], tab = "Found", openId = null, status = {};
+    const selected = new Set();
+
+    // Messages show as a toast. An open dialog sits above the page, so the toast moves
+    // into it while it's open. Errors stay until tapped; other messages fade on their own.
+    let sayTimer;
+    function say(text, isError = false) {
+      const msg = $("#msg");
+      const host = document.querySelector("dialog[open]") || document.body;
+      if (msg.parentElement !== host) host.append(msg);
+      msg.hidden = !text;
+      msg.textContent = text;
+      msg.classList.toggle("error", isError);
+      clearTimeout(sayTimer);
+      if (text && !isError && !/…$/.test(text)) sayTimer = setTimeout(() => { msg.hidden = true; }, 6000);
     }
 
     async function api(path, method = "GET", body) {
-      const response = await fetch(path, {
-        method,
-        headers: { "Content-Type": "application/json" },
-        body: body === undefined ? undefined : JSON.stringify(body)
-      });
-      if (!response.ok) {
-        let detail = await response.text();
+      const r = await fetch(path, { method, headers: { "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body) });
+      if (r.status === 401 && !path.startsWith("/api/cron")) { location.href = "/login"; throw new Error("Please log in again."); }
+      if (!r.ok) {
+        let detail = await r.text();
         try { detail = JSON.parse(detail).detail || detail; } catch {}
         throw new Error(detail);
       }
-      return response.json();
+      return r.json();
     }
 
-    function safeJobURL(value) {
-      try {
-        const url = new URL(value);
-        return url.protocol === "https:" || url.protocol === "http:" ? url.href : "";
-      } catch {
-        return "";
-      }
+    async function busy(button, fn) {
+      const old = button.textContent;
+      button.disabled = true; button.textContent = "Working…";
+      try { await fn(); } finally { button.disabled = false; button.textContent = old; }
     }
 
-    function updateOptions() {
-      const sourceFilter = $("#source-filter");
-      const selectedSource = sourceFilter.value;
-      const sources = [...new Set(allJobs.map((job) => job.source).filter(Boolean))]
-        .sort((a, b) => a.localeCompare(b));
-      sourceFilter.innerHTML = '<option value="">All sources</option>' +
-        sources.map((source) => `<option value="${esc(source)}">${esc(source)}</option>`).join("");
-      if (sources.includes(selectedSource)) sourceFilter.value = selectedSource;
+    // ---------- list ----------
 
-      const stageFilter = $("#stage-filter");
-      const selectedStage = stageFilter.value;
-      stageFilter.innerHTML = '<option value="">All stages</option>' +
-        STAGES.map((stage) => `<option value="${esc(stage)}">${esc(stage)}</option>`).join("");
-      if (STAGES.includes(selectedStage)) stageFilter.value = selectedStage;
+    // Grouped by the fewest years a job asks for. "Fits freshers" adds jobs that don't say.
+    const EXP = [
+      ["", "Any experience"],
+      ["fresher+", "Fits freshers (0–1 yrs or not said)"],
+      ["0", "Fresher, 0–1 yrs"],
+      ["1", "1–2 yrs"],
+      ["2", "2–3 yrs"],
+      ["3", "3–5 yrs"],
+      ["5", "5+ yrs"],
+      ["none", "Experience not mentioned"],
+    ];
+    function expGroup(j) {
+      if (j.exp_min === "" || j.exp_min == null) return "none";
+      const n = +j.exp_min;
+      return n <= 0 ? "0" : n < 2 ? "1" : n < 3 ? "2" : n < 5 ? "3" : "5";
+    }
+    function expMatch(j, want) {
+      if (!want) return true;
+      if (want === "fresher+") return ["0", "none"].includes(expGroup(j));
+      return expGroup(j) === want;
     }
 
-    function visibleJobs() {
-      const query = $("#search").value.trim().toLocaleLowerCase();
-      const stage = $("#stage-filter").value;
-      const source = $("#source-filter").value;
-      return allJobs.filter((job) => {
-        const matchesQuery = !query ||
-          [job.title, job.company, job.source, job.location].some((value) =>
-            String(value || "").toLocaleLowerCase().includes(query));
-        return matchesQuery &&
-          (!stage || job.stage === stage) &&
-          (!source || job.source === source);
-      });
-    }
-
-    function card(job) {
-      const id = esc(job.id);
-      const postingURL = safeJobURL(job.url);
-      const company = esc(job.company || "Unknown company");
-      const stageOptions = STAGES.map((stage) =>
-        `<option value="${esc(stage)}" ${stage === job.stage ? "selected" : ""}>${esc(stage)}</option>`
-      ).join("");
-      const contactsList = job.contacts || [];
-      const contactOptions = contactsList.map((c) => {
-        const label = [c.email, c.name, kindLabel(c.kind)].filter(Boolean).join(" · ");
-        return `<option value="${esc(c.email)}" data-name="${esc(c.name || "")}" ${c.email === job.contact ? "selected" : ""}>${esc(label)}</option>`;
-      }).join("");
-      const picked = contactsList.find((c) => c.email === job.contact);
-      const outreach = job.stage === "Found" ? "" : `
-        <div class="card-field">
-          <label for="domain-${id}">Company website</label>
-          <div class="field-row">
-            <input id="domain-${id}" class="domain-input" data-job-id="${id}" placeholder="company.com" value="${esc(job.domain)}">
-            <button class="secondary job-action" data-action="find-contact" data-job-id="${id}" type="button">
-              ${contactsList.length ? "Look again" : "Find contacts"}
-            </button>
-          </div>
-        </div>
-        <div class="card-field">
-          <label for="contact-${id}">Send to</label>
-          <input id="contact-${id}" class="contact-input" data-job-id="${id}" type="email"
-            placeholder="name@company.com" value="${esc(job.contact)}">
-          ${contactsList.length ? `<div class="contact-picker"><select class="contact-select" data-job-id="${id}" aria-label="Pick a contact found for ${company}">
-              <option value="">${contactsList.length} found, pick one…</option>${contactOptions}</select></div>` : ""}
-          ${picked ? `<p class="contact-note">Found: ${esc(picked.where || "")}</p>` : ""}
-        </div>
-        <div class="card-field mode-row">
-          <div>
-            <label for="mode-${id}">Email type</label>
-            <select id="mode-${id}" class="mode-select" data-job-id="${id}">
-              <option value="placement" ${job.mode !== "collaboration" ? "selected" : ""}>Placement</option>
-              <option value="collaboration" ${job.mode === "collaboration" ? "selected" : ""}>Collaboration</option>
-            </select>
-          </div>
-          <div>
-            <label for="cname-${id}">Their name</label>
-            <input id="cname-${id}" class="cname-input" data-job-id="${id}" placeholder="optional" value="${esc(job.contact_name)}">
-          </div>
-        </div>
-        <div class="card-field">
-          <label for="note-${id}">Personal note for the AI (optional)</label>
-          <input id="note-${id}" class="note-input" data-job-id="${id}" placeholder="e.g. met their CTO at a meetup" value="${esc(job.note)}">
-        </div>
-        <div class="card-field">
-          <label for="draft-${id}">Email draft</label>
-          <textarea id="draft-${id}" class="draft-input" data-job-id="${id}"
-            placeholder="Write or generate a draft…">${esc(job.draft)}</textarea>
-        </div>
-        <div class="card-actions">
-          <button class="secondary job-action" data-action="draft" data-job-id="${id}" type="button">
-            ${job.draft ? "Rewrite draft" : "Write draft"}
-          </button>
-          <button class="job-action" data-action="gmail" data-job-id="${id}" type="button">Save to Gmail</button>
-        </div>`;
-      return `
-        <article class="job-card">
-          <div class="card-top">
-            <label class="select-job">
-              <input class="job-check" data-job-id="${id}" type="checkbox" ${selectedIds.has(job.id) ? "checked" : ""}>
-              <span>Select</span>
-            </label>
-            <button class="secondary details-button job-action" data-action="details" data-job-id="${id}" type="button">
-              Details
-            </button>
-          </div>
-          <button class="job-title job-action" data-action="details" data-job-id="${id}" type="button">${esc(job.title)}</button>
-          <div class="card-meta"><span>${company}</span><span>${esc(job.source || "Unknown source")}</span>${job.location ? `<span>${esc(job.location)}</span>` : ""}</div>
-          ${postingURL
-            ? `<a class="posting-link" href="${esc(postingURL)}" target="_blank" rel="noopener noreferrer">Open original posting ↗</a>`
-            : '<span class="posting-link">No valid posting link</span>'}
-          <div class="card-field">
-            <label for="stage-${id}">Pipeline stage</label>
-            <select id="stage-${id}" class="stage-select" data-job-id="${id}">${stageOptions}</select>
-          </div>
-          ${outreach}
-        </article>`;
-    }
-
-    function kindLabel(kind) {
-      return ({ "from job post": "in the job post", "hr mailbox": "HR inbox", "hr person": "HR person",
-        "person": "person", "general inbox": "general inbox", "guess": "guess, unconfirmed", "other": "" })[kind] ?? kind;
-    }
-
-    function updateSelectionUI(jobs = visibleJobs()) {
-      $("#selection-bar").hidden = selectedIds.size === 0;
-      $("#selection-count").textContent = `${selectedIds.size} selected`;
-      const visibleIds = jobs.map((job) => job.id);
-      const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id));
-      $("#select-visible").textContent = allSelected ? "Deselect visible" : "Select visible";
-      $("#select-visible").disabled = visibleIds.length === 0;
+    function shown() {
+      const q = $("#search").value.trim().toLowerCase();
+      const src = $("#source-filter").value;
+      const exp = $("#exp-filter").value;
+      return jobs.filter((j) => j.stage === tab && (!src || j.source === src) && expMatch(j, exp) &&
+        (!q || [j.title, j.company, j.location, j.salary, j.job_type, j.level].some((v) => String(v || "").toLowerCase().includes(q))));
     }
 
     function render() {
-      const jobs = visibleJobs();
-      if (!allJobs.length) {
-        $("#board").innerHTML = '<div class="empty-results">No saved jobs yet. Use <strong>Scout now</strong> to fetch real openings from your configured sources.</div>';
-        updateSelectionUI(jobs);
-        return;
-      }
-      if (!jobs.length) {
-        $("#board").innerHTML = '<div class="empty-results">No saved jobs match these filters. Try a different search or clear a filter.</div>';
-        updateSelectionUI(jobs);
-        return;
-      }
-      $("#board").innerHTML = STAGES.map((stage) => {
-        const stageJobs = jobs.filter((job) => job.stage === stage);
-        return `<section class="column" aria-label="${esc(stage)} jobs">
-          <h2 class="column-heading"><span>${esc(stage)}</span><span class="column-count">${stageJobs.length}</span></h2>
-          ${stageJobs.map(card).join("") || '<div class="empty-column">No matching jobs in this stage.</div>'}
-        </section>`;
+      const inTab = jobs.filter((j) => j.stage === tab);
+      const curExp = $("#exp-filter").value;
+      $("#exp-filter").innerHTML = EXP.map(([v, label]) => {
+        const n = v ? inTab.filter((j) => expMatch(j, v)).length : inTab.length;
+        return `<option value="${v}" ${v === curExp ? "selected" : ""}>${label} (${n})</option>`;
       }).join("");
-      updateSelectionUI(jobs);
+      const tabScroll = $("#tabs").scrollLeft;
+      $("#tabs").innerHTML = STAGES.map((s) => {
+        const n = jobs.filter((j) => j.stage === s).length;
+        return `<button role="tab" type="button" data-tab="${s}" aria-selected="${s === tab}">${LABEL[s]}<b>${n}</b></button>`;
+      }).join("");
+      $("#tabs").scrollLeft = tabScroll;
+
+      const list = shown();
+      if (!jobs.length) {
+        $("#list").innerHTML = '<div class="empty">No jobs yet. Click <strong>Find new jobs</strong> at the top.</div>';
+      } else if (!list.length) {
+        $("#list").innerHTML = `<div class="empty">Nothing in “${LABEL[tab]}”${$("#search").value ? " matches your search" : " yet"}.</div>`;
+      } else {
+        $("#list").innerHTML = list.map(row).join("");
+      }
+      for (const id of [...selected]) if (!jobs.some((j) => j.id === id && j.stage === tab)) selected.delete(id);
+      $("#bulk").hidden = selected.size === 0;
+      $("#bulk-count").textContent = `${selected.size} selected`;
+      $("#bulk-skip").hidden = tab === "Closed";
+    }
+
+    function ago(date) {
+      if (!date) return "";
+      const days = Math.round((Date.now() - new Date(date + "T00:00:00Z")) / 86400000);
+      if (days <= 0) return "today";
+      if (days === 1) return "yesterday";
+      if (days < 45) return `${days} days ago`;
+      const months = Math.round(days / 30);
+      return months < 12 ? `${months} month${months > 1 ? "s" : ""} ago` : "over a year ago";
+    }
+
+    function facts(j) {
+      const items = [
+        ["Location", j.location],
+        ["Salary", j.salary, "pay"],
+        ["Experience", j.experience || "Not mentioned", j.exp_min === "0" ? "pay" : ""],
+        ["Posted", ago(j.posted)],
+        ["Type", j.job_type],
+        ["Level", j.level],
+      ].filter(([, v]) => v);
+      return `<ul class="facts">${items.map(([k, v, cls]) =>
+        `<li${cls ? ` class="${cls}"` : ""}>${k}: <b>${esc(v)}</b></li>`).join("")}</ul>`;
+    }
+
+    function row(j) {
+      const id = esc(j.id);
+      const url = safeURL(j.url);
+      const tags = [];
+      if (j.contact) tags.push(`To: ${esc(j.contact)}`);
+      else if ((j.contacts || []).length) tags.push(`${j.contacts.length} contacts found`);
+      if (j.draft) tags.push("Email written");
+      return `<article class="job">
+        <input type="checkbox" class="pick" data-id="${id}" ${selected.has(j.id) ? "checked" : ""} aria-label="Select ${esc(j.title)}">
+        <div class="job-main">
+          <h3>${esc(j.title)}</h3>
+          <p class="meta">${esc(j.company || "Unknown company")} · on ${esc(j.source)}${url ? ` · <a href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open job page ↗</a>` : ""}</p>
+          ${facts(j)}
+          ${tags.length ? `<p class="tags">${tags.map((t) => `<span class="tag">${t}</span>`).join("")}</p>` : ""}
+          <details class="job-more" data-id="${id}">
+            <summary>Details</summary>
+            <div class="more">Loading…</div>
+          </details>
+        </div>
+        <div class="actions">
+          ${tab === "Found" ? `<button class="plain small" data-act="skip" data-id="${id}" type="button">Not interested</button>` : ""}
+          <button class="small" data-act="open" data-id="${id}" type="button">${j.draft ? "Open email" : "Write email"}</button>
+        </div>
+      </article>`;
+    }
+
+    async function loadDetails(box) {
+      if (box.dataset.loaded) return;
+      box.dataset.loaded = "1";
+      const more = box.querySelector(".more");
+      try {
+        const j = await api(`/api/jobs/${encodeURIComponent(box.dataset.id)}`);
+        const url = safeURL(j.url);
+        const rows = [
+          ["Role", j.title], ["Company", j.company], ["Location", j.location], ["Salary", j.salary || "Not given"],
+          ["Experience", j.experience || "Not mentioned in the post"],
+          ["Posted", j.posted ? `${j.posted} (${ago(j.posted)})` : "Not given"], ["Job type", j.job_type],
+          ["Level", j.level], ["Category", j.category], ["Job site", j.source], ["Company website", j.domain || j.website],
+        ].filter(([, v]) => v);
+        more.innerHTML = `<dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}
+            <dt>Link</dt><dd>${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a>` : "None"}</dd></dl>
+          <p class="description"></p>`;
+        more.querySelector(".description").textContent = j.description ||
+          "This job site doesn't share the description. Open the job page to read it.";
+      } catch (e) {
+        more.textContent = "Couldn't load details: " + e.message;
+        delete box.dataset.loaded;
+      }
     }
 
     async function load() {
       try {
-        allJobs = await api("/api/jobs");
-        const existingIds = new Set(allJobs.map((job) => job.id));
-        for (const id of selectedIds) if (!existingIds.has(id)) selectedIds.delete(id);
-        updateOptions();
+        jobs = await api("/api/jobs");
+        const sources = [...new Set(jobs.map((j) => j.source).filter(Boolean))].sort();
+        const cur = $("#source-filter").value;
+        $("#source-filter").innerHTML = '<option value="">All job sites</option>' +
+          sources.map((s) => `<option ${s === cur ? "selected" : ""}>${esc(s)}</option>`).join("");
         render();
-      } catch (error) {
-        say(error.message, true);
-        $("#board").innerHTML = '<div class="empty-results">Could not load saved jobs. Check that the app is running and try again.</div>';
+        renderSetup();
+      } catch (e) {
+        say("Could not load jobs. Is the app running? " + e.message, true);
       }
     }
 
-    async function updateJob(id, changes) {
-      try {
-        await api(`/api/jobs/${encodeURIComponent(id)}`, "POST", changes);
-        await load();
-      } catch (error) {
-        say(error.message, true);
-      }
+    async function setStage(ids, stage) {
+      await api("/api/jobs/bulk-stage", "POST", { ids, stage });
+      await load();
     }
 
-    async function runJobAction(id, action) {
-      const messages = {
-        details: "Loading saved job details…",
-        "find-contact": "Searching the company's website for contacts…",
-        draft: "Writing a draft…",
-        gmail: "Saving to Gmail drafts…"
-      };
-      say(messages[action] || "Working…");
-      if (action === "details") {
-        try {
-          const job = await api(`/api/jobs/${encodeURIComponent(id)}`);
-          $("#detail-title").textContent = job.title || "Untitled job";
-          $("#detail-meta").textContent = [job.company, job.source].filter(Boolean).join(" · ");
-          $("#detail-description").textContent = job.description || "No description was returned for this posting.";
-          const postingURL = safeJobURL(job.url);
-          $("#detail-link").hidden = !postingURL;
-          if (postingURL) $("#detail-link").href = postingURL;
-          $("#details-dialog").showModal();
-          say("");
-        } catch (error) {
-          say(error.message, true);
-        }
-        return;
-      }
-      try {
-        const result = await api(`/api/jobs/${encodeURIComponent(id)}/${action}`, "POST",
-          action === "find-contact" ? { refresh: ((allJobs.find((j) => j.id === id) || {}).contacts || []).length > 0 } : undefined);
-        if (action === "find-contact") {
-          const n = (result.contacts || []).length;
-          say(n ? `Found ${n} contact${n > 1 ? "s" : ""}${result.hunter_used ? " (Hunter used)" : ""}.` : (result.note || "No contacts found. Try adding the website."), !n);
-        } else {
-          say(action === "gmail" ? `Saved to Gmail drafts${result.attachments ? ` with ${result.attachments} attachment(s)` : ""}.` : "Draft ready. Read it before sending.");
-        }
-        await load();
-      } catch (error) {
-        say(error.message, true);
-      }
+    // ---------- setup checklist ----------
+
+    async function loadStatus() {
+      try { status = await api("/api/status"); } catch { return; }
+      const ai = { ollama: "Ollama (open source, on this computer)", gemini: "Gemini", openai: "OpenAI" }[status.ai] || status.ai;
+      $("#ai-line").textContent = status.ai_ready ? `Emails written by ${ai}` : "AI for writing emails is not set up yet";
+      // Online, Gmail is connected with a button; on a computer, with credentials.json.
+      const canConnect = !!status.gmail_web;
+      $("#s-gmail-connect").hidden = !canConnect || status.gmail;
+      $("#s-gmail-hint").textContent = canConnect
+        ? "Saves emails to your Gmail drafts. Without it you can copy the email instead."
+        : "Put credentials.json next to app.py. See the README. Without it you can copy the email instead.";
+      document.querySelectorAll(".gmail-connect-link").forEach((el) => { el.hidden = !canConnect; });
+      $("#gmail-state").textContent = status.gmail
+        ? "Gmail is connected. To use a different account, connect again."
+        : canConnect ? "Gmail isn't connected yet." : "Gmail isn't set up. See the README.";
+      if (status.hosted) $("#keys-where").textContent = "It's stored in the app's database.";
+      $("#logout-line").hidden = !status.login;
+      renderSetup();
     }
+
+    function renderSetup() {
+      const steps = { "s-profile": status.profile_ready, "s-ai": status.ai_ready, "s-gmail": status.gmail, "s-jobs": jobs.length > 0 };
+      for (const [id, ok] of Object.entries(steps)) {
+        $("#" + id).classList.toggle("done", !!ok);
+        $("#" + id + " .tick").textContent = ok ? "✓" : Object.keys(steps).indexOf(id) + 1;
+      }
+      $("#setup").hidden = !("ai" in status) || (steps["s-profile"] && steps["s-ai"] && steps["s-jobs"]);
+    }
+
+    // ---------- finding jobs ----------
 
     async function scout() {
-      say("Fetching current jobs from configured boards…");
-      $("#scout-button").disabled = true;
-      try {
-        const result = await api("/api/scout", "POST");
-        await load();
-        const parts = Object.entries(result.by_source || {}).filter(([, n]) => n).map(([s, n]) => `${s} ${n}`);
-        say(`Scout complete. ${result.added} new jobs added.${parts.length ? " Matches: " + parts.join(", ") : ""}`);
-      } catch (error) {
-        say(error.message, true);
-      } finally {
-        $("#scout-button").disabled = false;
-      }
+      say("Looking for new jobs on all job sites. This takes about half a minute…");
+      await busy($("#scout"), async () => {
+        try {
+          const r = await api("/api/scout", "POST");
+          tab = "Found";
+          await load();
+          const parts = Object.entries(r.by_source || {}).filter(([, n]) => n).map(([s, n]) => `${s}: ${n}`);
+          say(r.added ? `${r.added} new jobs found.${parts.length ? " (" + parts.join(", ") + ")" : ""}`
+                      : "No new jobs this time. Try adding more job titles or places in Settings.");
+        } catch (e) { say(e.message, true); }
+      });
     }
 
-    const SOURCE_NAMES = { himalayas: "Himalayas", remotive: "Remotive", arbeitnow: "Arbeitnow", remoteok: "RemoteOK",
-      jobicy: "Jobicy", themuse: "The Muse", adzuna: "Adzuna (India, free key)" };
+    // ---------- one job ----------
 
-    async function toggleSettings() {
-      const settings = $("#settings");
-      const willOpen = settings.hidden;
-      if (willOpen) {
+    function current() { return jobs.find((j) => j.id === openId) || {}; }
+
+    async function openJob(id) {
+      openId = id;
+      let j;
+      try { j = await api(`/api/jobs/${encodeURIComponent(id)}`); } catch (e) { say(e.message, true); return; }
+      $("#e-title").textContent = j.title || "Job";
+      $("#e-meta").textContent = [j.company, j.location, j.source].filter(Boolean).join(" · ");
+      $("#e-desc").textContent = j.description || "This job site didn't include a description.";
+      const url = safeURL(j.url);
+      $("#e-link").hidden = !url; if (url) $("#e-link").href = url;
+      $("#e-desc-box").open = false;
+      $("#e-domain").value = j.domain || "";
+      $("#e-to").value = j.contact || "";
+      $("#e-name").value = j.contact_name || "";
+      $("#e-mode").value = j.mode === "collaboration" ? "collaboration" : "placement";
+      $("#e-note").value = j.note || "";
+      $("#e-draft").value = j.draft || "";
+      $("#e-stage").innerHTML = STAGES.map((s) => `<option value="${s}" ${s === j.stage ? "selected" : ""}>${LABEL[s]}</option>`).join("");
+      $("#e-find").textContent = (j.contacts || []).length ? "Look again" : "Find contacts";
+      $("#e-write").textContent = j.draft ? "Write it again" : "Write email with AI";
+      $("#e-gmail").disabled = !status.gmail;
+      $("#e-gmail").title = status.gmail ? "" : "Gmail isn't connected yet. Use Copy email instead.";
+      $("#e-gmail-hint").hidden = !!status.gmail;
+      showContacts(j.contacts || [], j.contact);
+      if (!$("#email-dlg").open) $("#email-dlg").showModal();
+    }
+
+    function showContacts(list, chosen) {
+      $("#e-contacts").innerHTML = list.slice(0, 6).map((c, i) => `
+        <label><input type="radio" name="pick-contact" value="${i}" ${c.email === chosen ? "checked" : ""}>
+          <span><b>${esc(c.email)}</b>${c.name ? " · " + esc(c.name) : ""} <small>${esc(KIND[c.kind] ?? c.kind)}${c.where ? " · " + esc(c.where) : ""}</small></span></label>`).join("");
+      $("#e-contacts").onchange = (ev) => {
+        const c = list[+ev.target.value];
+        $("#e-to").value = c.email; $("#e-name").value = c.name || "";
+        save({ contact: c.email, contact_name: c.name || "" });
+      };
+    }
+
+    async function save(changes) {
+      if (!openId) return;
+      try {
+        await api(`/api/jobs/${encodeURIComponent(openId)}`, "POST", changes);
+        const j = current(); Object.assign(j, changes);
+      } catch (e) { say(e.message, true); }
+    }
+
+    async function moveToEmailList() {
+      if (current().stage === "Found") await save({ stage: "Shortlisted" });
+    }
+
+    async function findContacts() {
+      await busy($("#e-find"), async () => {
         try {
-          const config = await api("/api/config");
-          $("#roles").value = config.roles.join("\n");
-          $("#locations").value = config.locations.join("\n");
-          $("#boards").value = [...config.boards, ...config.greenhouse.map((s) => `greenhouse:${s}`),
-            ...config.lever.map((s) => `lever:${s}`)].join("\n");
-          $("#source-checks").innerHTML = Object.entries(config.sources).map(([key, on]) =>
-            `<label><input type="checkbox" data-source="${esc(key)}" ${on ? "checked" : ""}>${esc(SOURCE_NAMES[key] || key)}</label>`).join("");
-          $("#profile").value = config.profile;
-          $("#pitch-placement").value = config.pitch_placement;
-          $("#pitch-collaboration").value = config.pitch_collaboration;
-          $("#style-sample").value = config.style_sample;
-          $("#attach-placement").value = (config.attachments.placement || []).join("\n");
-          $("#attach-collaboration").value = (config.attachments.collaboration || []).join("\n");
-          $("#default-mode").value = config.default_mode;
-        } catch (error) {
-          say(error.message, true);
-          return;
+          await save({ domain: $("#e-domain").value });
+          const had = (current().contacts || []).length > 0;
+          const r = await api(`/api/jobs/${encodeURIComponent(openId)}/find-contact`, "POST", { refresh: had });
+          await moveToEmailList();
+          await load(); await openJob(openId);
+          const n = (r.contacts || []).length;
+          say(n ? `Found ${n} contact${n > 1 ? "s" : ""}. The best one is picked; change it if you like.`
+                : (r.note || "No email found. Type the company website and try again, or enter an email yourself."), !n);
+        } catch (e) { say(e.message, true); }
+      });
+    }
+
+    async function writeEmail() {
+      await busy($("#e-write"), async () => {
+        try {
+          await save({ contact: $("#e-to").value, contact_name: $("#e-name").value, note: $("#e-note").value, mode: $("#e-mode").value });
+          const r = await api(`/api/jobs/${encodeURIComponent(openId)}/draft`, "POST", { mode: $("#e-mode").value });
+          $("#e-draft").value = r.draft;
+          await moveToEmailList();
+          say("Email written. Read it and change anything that doesn't sound like you.");
+          load();
+        } catch (e) { say(e.message, true); }
+      });
+    }
+
+    async function toGmail() {
+      await busy($("#e-gmail"), async () => {
+        try {
+          await save({ contact: $("#e-to").value, contact_name: $("#e-name").value, draft: $("#e-draft").value });
+          const r = await api(`/api/jobs/${encodeURIComponent(openId)}/gmail`, "POST");
+          $("#email-dlg").close();
+          await load();
+          say(`Saved to your Gmail drafts${r.attachments ? ` with ${r.attachments} attachment(s)` : ""}. Open Gmail to send it.`);
+        } catch (e) { say(e.message, true); }
+      });
+    }
+
+    async function copyEmail() {
+      const text = `To: ${$("#e-to").value}\n\n${$("#e-draft").value}`;
+      try { await navigator.clipboard.writeText(text); say("Email copied. Paste it into your email app."); }
+      catch { $("#e-draft").select(); say("Select-all done. Press Ctrl+C / Cmd+C to copy."); }
+    }
+
+    // ---------- bulk ----------
+
+    async function prepareSelected() {
+      const ids = [...selected];
+      let done = 0, noContact = 0;
+      await busy($("#bulk-prepare"), async () => {
+        const fresh = ids.filter((id) => (jobs.find((j) => j.id === id) || {}).stage === "Found");
+        if (fresh.length) await api("/api/jobs/bulk-stage", "POST", { ids: fresh, stage: "Shortlisted" });
+        for (const [i, id] of ids.entries()) {
+          const j = jobs.find((x) => x.id === id) || {};
+          try {
+            say(`${i + 1} of ${ids.length}: finding contacts at ${j.company || "the company"}…`);
+            const f = await api(`/api/jobs/${encodeURIComponent(id)}/find-contact`, "POST");
+            if (!f.contact) noContact++;
+            say(`${i + 1} of ${ids.length}: writing the email for ${j.company || "the company"}…`);
+            await api(`/api/jobs/${encodeURIComponent(id)}/draft`, "POST");
+            done++;
+          } catch (e) {
+            say(`${j.company || id}: ${e.message}`, true);
+            if (/reach|missing setting|401|403/i.test(e.message)) break;
+          }
         }
-      }
-      settings.hidden = !willOpen;
-      $("#settings-toggle").setAttribute("aria-expanded", String(willOpen));
+      });
+      selected.clear(); tab = "Shortlisted";
+      await load();
+      say(`${done} of ${ids.length} emails written.` + (noContact ? ` ${noContact} still need an email address.` : "") +
+          " They're in “To email”. Open each one to read it before sending.", done < ids.length);
+    }
+
+    // ---------- test job sites ----------
+
+    async function testSites() {
+      $("#sites-body").innerHTML = '<p class="hint">Checking every job site. This takes up to a minute…</p>';
+      if (!$("#sites-dlg").open) $("#sites-dlg").showModal();
+      let r;
+      try { r = await api("/api/sources/check"); }
+      catch (e) { $("#sites-body").innerHTML = `<p class="hint">${esc(e.message)}</p>`; return; }
+      $("#sites-meta").textContent = `Checked live just now for: ${r.roles.join(", ")} · in ${r.locations.join(", ") || "anywhere"} · posted in the last ${r.max_age_days || "any number of"} days. Nothing is saved.`;
+      $("#sites-body").innerHTML = r.sources.map((s) => {
+        let badge;
+        if (s.needs_key) badge = '<span class="badge warn">Needs a free key</span>';
+        else if (s.errors.length && !s.fetched) badge = '<span class="badge warn">Not working</span>';
+        else if (!s.fetched) badge = '<span class="badge warn">No jobs returned</span>';
+        else badge = `<span class="badge ok">Working</span>`;
+        const samples = s.samples.map((j) => {
+          const url = safeURL(j.url);
+          return `<tr><td>${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(j.title)}</a>` : esc(j.title)}</td>
+            <td data-label="Company">${esc(j.company)}</td><td data-label="Location">${esc(j.location)}</td>
+            <td data-label="Salary">${esc(j.salary || "–")}</td><td data-label="Experience">${esc(j.experience || "–")}</td>
+            <td data-label="Posted">${esc(j.posted ? ago(j.posted) : "–")}</td><td data-label="Type">${esc(j.job_type || "–")}</td></tr>`;
+        }).join("");
+        return `<section class="site">
+          <h3>${esc(s.label)} ${badge} ${s.enabled ? "" : '<span class="badge warn">Switched off in Settings</span>'}</h3>
+          <p class="meta">${esc(s.about)}${s.site ? ` · <a href="${esc(s.site)}" target="_blank" rel="noopener noreferrer">${esc(s.site)}</a>` : ""}</p>
+          <ul class="facts">
+            <li>Jobs returned: <b>${s.fetched}</b></li>
+            <li>Match your roles, places and dates: <b>${s.matching}</b></li>
+            <li>Newest post: <b>${s.newest ? ago(s.newest) : "–"}</b></li>
+            <li>Have salary: <b>${s.with_salary}%</b></li>
+            <li>Have description: <b>${s.with_description}%</b></li>
+            <li>Say how much experience: <b>${s.with_experience}%</b></li>
+          </ul>
+          ${s.errors.length ? `<p class="hint">Error: ${esc(s.errors[0])}</p>` : ""}
+          ${samples ? `<p class="hint">${s.matching ? "Newest jobs that match you:" : "Nothing matches you here right now. Newest jobs it has:"}</p>
+            <div class="table-wrap"><table><tr><th>Role (opens the real page)</th><th>Company</th><th>Location</th><th>Salary</th><th>Experience</th><th>Posted</th><th>Type</th></tr>${samples}</table></div>` : ""}
+        </section>`;
+      }).join("");
+    }
+
+    // ---------- settings ----------
+
+    async function loadKeys() {
+      const keys = await api("/api/keys");
+      let group = "";
+      $("#keys-list").innerHTML = keys.map((k) => {
+        const head = k.group !== group ? `<p class="key-group">${esc(group = k.group)}</p>` : "";
+        const state = k.set ? (k.secret ? `Saved (${esc(k.value)})` : `Set: ${esc(k.value)}`) : "Not set";
+        return `${head}<div class="key">
+          <label for="key-${esc(k.name)}">${esc(k.label)}</label>
+          <div class="row">
+            <div><input id="key-${esc(k.name)}" data-key="${esc(k.name)}" type="${k.secret ? "password" : "text"}"
+              autocomplete="off" spellcheck="false" placeholder="${k.set ? "Leave empty to keep it" : "Paste here"}"></div>
+            <span class="state ${k.set ? "on" : ""}">${state}</span>
+            ${k.set ? `<label class="checks" style="margin:0"><input type="checkbox" data-clear="${esc(k.name)}"> Remove</label>` : ""}
+          </div>
+          <p class="hint">${esc(k.help)} ${k.link ? `<a href="${esc(k.link)}" target="_blank" rel="noopener noreferrer">Get one ↗</a>` : ""}</p>
+        </div>`;
+      }).join("");
+    }
+
+    async function saveKeys() {
+      const changes = {};
+      document.querySelectorAll("#keys-list [data-key]").forEach((i) => { if (i.value.trim()) changes[i.dataset.key] = i.value.trim(); });
+      document.querySelectorAll("#keys-list [data-clear]:checked").forEach((c) => { if (!(c.dataset.clear in changes)) changes[c.dataset.clear] = ""; });
+      if (!Object.keys(changes).length) { say("Nothing to save. Paste a key first."); return; }
+      try {
+        await api("/api/keys", "POST", changes);
+        await loadKeys();
+        loadStatus();
+        say(`Saved ${Object.keys(changes).length} key${Object.keys(changes).length > 1 ? "s" : ""}. They work straight away.`);
+      } catch (e) { say(e.message, true); }
+    }
+
+    async function openSettings(showKeys = false) {
+      try {
+        await loadKeys();
+        $("#keys-box").open = showKeys === true;
+        const c = await api("/api/config");
+        $("#roles").value = c.roles.join("\n");
+        $("#locations").value = c.locations.join("\n");
+        $("#boards").value = [...c.boards, ...c.greenhouse.map((s) => "greenhouse:" + s), ...c.lever.map((s) => "lever:" + s)].join("\n");
+        $("#source-checks").innerHTML = Object.entries(c.sources).map(([k, on]) =>
+          `<label><input type="checkbox" data-source="${esc(k)}" ${on ? "checked" : ""}>${esc(SOURCE_NAMES[k] || k)}</label>`).join("");
+        $("#profile").value = c.profile;
+        $("#pitch-placement").value = c.pitch_placement;
+        $("#pitch-collaboration").value = c.pitch_collaboration;
+        $("#style-sample").value = c.style_sample;
+        $("#attach-placement").value = (c.attachments.placement || []).join("\n");
+        $("#attach-collaboration").value = (c.attachments.collaboration || []).join("\n");
+        $("#default-mode").value = c.default_mode;
+        $("#max-age").value = c.max_age_days ?? 30;
+        $("#max-exp").value = c.max_experience ?? "";
+        $("#settings-dlg").showModal();
+      } catch (e) { say(e.message, true); }
     }
 
     async function saveSettings() {
-      const list = (value) => value.split(/[\n,]/).map((item) => item.trim()).filter(Boolean);
-      const lines = (value) => value.split("\n").map((item) => item.trim()).filter(Boolean);
+      const list = (v) => v.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
+      const lines = (v) => v.split("\n").map((x) => x.trim()).filter(Boolean);
       const sourcesOn = {};
-      document.querySelectorAll("#source-checks input").forEach((box) => { sourcesOn[box.dataset.source] = box.checked; });
+      document.querySelectorAll("#source-checks input").forEach((b) => { sourcesOn[b.dataset.source] = b.checked; });
       try {
         await api("/api/config", "POST", {
-          roles: list($("#roles").value),
-          locations: list($("#locations").value),
-          boards: list($("#boards").value),
-          greenhouse: [], lever: [],
-          sources: sourcesOn,
-          profile: $("#profile").value,
-          pitch_placement: $("#pitch-placement").value,
-          pitch_collaboration: $("#pitch-collaboration").value,
-          style_sample: $("#style-sample").value,
+          roles: list($("#roles").value), locations: list($("#locations").value),
+          boards: list($("#boards").value), greenhouse: [], lever: [], sources: sourcesOn,
+          profile: $("#profile").value, pitch_placement: $("#pitch-placement").value,
+          pitch_collaboration: $("#pitch-collaboration").value, style_sample: $("#style-sample").value,
           attachments: { placement: lines($("#attach-placement").value), collaboration: lines($("#attach-collaboration").value) },
-          default_mode: $("#default-mode").value
+          default_mode: $("#default-mode").value,
+          max_age_days: Math.max(0, Math.min(365, parseInt($("#max-age").value, 10) || 0)),
+          max_experience: $("#max-exp").value.trim() === "" ? null : Math.max(0, Math.min(30, parseInt($("#max-exp").value, 10) || 0))
         });
+        $("#settings-dlg").close();
         say("Settings saved.");
-        $("#settings").hidden = true;
-        $("#settings-toggle").setAttribute("aria-expanded", "false");
-      } catch (error) {
-        say(error.message, true);
-      }
+        loadStatus();
+      } catch (e) { say(e.message, true); }
     }
 
-    async function prepareSelected() {
-      const ids = [...selectedIds];
-      if (!ids.length) return;
-      $("#bulk-prepare").disabled = true;
-      let drafted = 0, noContact = 0, failed = 0;
-      try {
-        const toMove = ids.filter((id) => (allJobs.find((j) => j.id === id) || {}).stage === "Found");
-        if (toMove.length) await api("/api/jobs/bulk-stage", "POST", { ids: toMove, stage: "Shortlisted" });
-        for (const [i, id] of ids.entries()) {
-          const job = allJobs.find((j) => j.id === id) || {};
-          say(`${i + 1} of ${ids.length}: ${job.company || ""}. Finding contacts…`);
-          try {
-            const found = await api(`/api/jobs/${encodeURIComponent(id)}/find-contact`, "POST");
-            if (!found.contact) noContact++;
-            say(`${i + 1} of ${ids.length}: ${job.company || ""}. Writing draft…`);
-            await api(`/api/jobs/${encodeURIComponent(id)}/draft`, "POST");
-            drafted++;
-          } catch (error) {
-            failed++;
-            say(`${job.company || id}: ${error.message}`, true);
-            if (/reach|missing setting|401|403/i.test(error.message)) break;
-          }
-        }
-        selectedIds.clear();
-        await load();
-        say(`${drafted} drafts written.` + (noContact ? ` ${noContact} still need an email address.` : "") +
-          (failed ? ` ${failed} failed.` : "") + " Review each one before saving to Gmail.", failed > 0);
-      } catch (error) {
-        say(error.message, true);
-      } finally {
-        $("#bulk-prepare").disabled = false;
-      }
-    }
+    // ---------- events ----------
 
-    async function loadStatus() {
-      try {
-        const s = await api("/api/status");
-        const pill = $("#status-pill");
-        pill.innerHTML = `AI: <b>${esc({ gemini: "Gemini", openai: "OpenAI", ollama: "Ollama" }[s.ai] || s.ai)}</b> · Hunter: <b>${s.hunter ? "backup on" : "off"}</b>`;
-        pill.hidden = false;
-      } catch {}
-    }
-
-    async function moveSelectedJobs() {
-      const ids = [...selectedIds];
-      if (!ids.length) return;
-      const stage = $("#bulk-stage").value;
-      $("#apply-bulk-stage").disabled = true;
-      say(`Moving ${ids.length} jobs to ${stage}…`);
-      try {
-        const result = await api("/api/jobs/bulk-stage", "POST", { ids, stage });
-        selectedIds.clear();
-        await load();
-        say(`Moved ${result.updated} jobs to ${result.stage}.`);
-      } catch (error) {
-        say(error.message, true);
-      } finally {
-        $("#apply-bulk-stage").disabled = false;
-      }
-    }
-
-    $("#bulk-stage").innerHTML = STAGES.map((stage) =>
-      `<option value="${esc(stage)}">${esc(stage)}</option>`).join("");
-    $("#stage-filter").innerHTML += STAGES.map((stage) =>
-      `<option value="${esc(stage)}">${esc(stage)}</option>`).join("");
-    $("#search").addEventListener("input", render);
-    $("#stage-filter").addEventListener("change", render);
-    $("#source-filter").addEventListener("change", render);
-    $("#settings-toggle").addEventListener("click", toggleSettings);
-    $("#save-settings").addEventListener("click", saveSettings);
-    $("#scout-button").addEventListener("click", scout);
-    $("#select-visible").addEventListener("click", () => {
-      const ids = visibleJobs().map((job) => job.id);
-      const allSelected = ids.length > 0 && ids.every((id) => selectedIds.has(id));
-      for (const id of ids) {
-        if (allSelected) selectedIds.delete(id);
-        else selectedIds.add(id);
-      }
+    $("#scout").onclick = scout;
+    $("#open-settings").onclick = () => openSettings();
+    $("#save-keys").onclick = saveKeys;
+    $("#open-sites").onclick = testSites;
+    $("#save-settings").onclick = saveSettings;
+    $("#setup").onclick = (e) => {
+      const b = e.target.closest("[data-open]");
+      if (!b) return;
+      if (b.dataset.open === "scout") scout();
+      else openSettings(b.dataset.open === "keys");
+    };
+    $("#tabs").onclick = (e) => {
+      const b = e.target.closest("[data-tab]");
+      if (b) { tab = b.dataset.tab; selected.clear(); render(); }
+    };
+    $("#search").oninput = render;
+    $("#source-filter").onchange = render;
+    $("#exp-filter").onchange = render;
+    $("#list").onclick = async (e) => {
+      const b = e.target.closest("[data-act]");
+      if (!b) return;
+      if (b.dataset.act === "open") openJob(b.dataset.id);
+      else if (b.dataset.act === "skip") setStage([b.dataset.id], "Closed").catch((err) => say(err.message, true));
+    };
+    $("#list").addEventListener("toggle", (e) => {
+      if (e.target.matches(".job-more") && e.target.open) loadDetails(e.target);
+    }, true);
+    $("#list").onchange = (e) => {
+      if (!e.target.matches(".pick")) return;
+      e.target.checked ? selected.add(e.target.dataset.id) : selected.delete(e.target.dataset.id);
       render();
-    });
-    $("#clear-selection").addEventListener("click", () => {
-      selectedIds.clear();
-      render();
-    });
-    $("#apply-bulk-stage").addEventListener("click", moveSelectedJobs);
-    $("#bulk-prepare").addEventListener("click", prepareSelected);
-    $("#close-details").addEventListener("click", () => $("#details-dialog").close());
-    $("#details-dialog").addEventListener("click", (event) => {
-      if (event.target === $("#details-dialog")) $("#details-dialog").close();
-    });
-    $("#board").addEventListener("change", (event) => {
-      const target = event.target;
-      if (target.matches(".job-check")) {
-        if (target.checked) selectedIds.add(target.dataset.jobId);
-        else selectedIds.delete(target.dataset.jobId);
-        updateSelectionUI();
-      } else if (target.matches(".stage-select")) {
-        updateJob(target.dataset.jobId, { stage: target.value });
-      } else if (target.matches(".contact-input")) {
-        updateJob(target.dataset.jobId, { contact: target.value });
-      } else if (target.matches(".draft-input")) {
-        updateJob(target.dataset.jobId, { draft: target.value });
-      } else if (target.matches(".contact-select") && target.value) {
-        const name = target.selectedOptions[0].dataset.name || "";
-        updateJob(target.dataset.jobId, { contact: target.value, contact_name: name });
-      } else if (target.matches(".domain-input")) {
-        updateJob(target.dataset.jobId, { domain: target.value });
-      } else if (target.matches(".mode-select")) {
-        updateJob(target.dataset.jobId, { mode: target.value });
-      } else if (target.matches(".cname-input")) {
-        updateJob(target.dataset.jobId, { contact_name: target.value });
-      } else if (target.matches(".note-input")) {
-        updateJob(target.dataset.jobId, { note: target.value });
-      }
-    });
-    $("#board").addEventListener("click", (event) => {
-      const button = event.target.closest(".job-action");
-      if (button) runJobAction(button.dataset.jobId, button.dataset.action);
-    });
+    };
+    $("#bulk-prepare").onclick = prepareSelected;
+    $("#bulk-skip").onclick = () => { const ids = [...selected]; selected.clear(); setStage(ids, "Closed").catch((err) => say(err.message, true)); };
+    $("#bulk-clear").onclick = () => { selected.clear(); render(); };
 
+    $("#e-find").onclick = findContacts;
+    $("#e-write").onclick = writeEmail;
+    $("#e-gmail").onclick = toGmail;
+    $("#e-copy").onclick = copyEmail;
+    $("#e-sent").onclick = async () => { await save({ draft: $("#e-draft").value, stage: "Emailed" }); $("#email-dlg").close(); await load(); say("Marked as emailed."); };
+    $("#e-stage").onchange = async () => { await save({ stage: $("#e-stage").value }); load(); };
+    $("#e-domain").onchange = () => save({ domain: $("#e-domain").value });
+    $("#e-to").onchange = () => save({ contact: $("#e-to").value });
+    $("#e-name").onchange = () => save({ contact_name: $("#e-name").value });
+    $("#e-mode").onchange = () => save({ mode: $("#e-mode").value });
+    $("#e-note").onchange = () => save({ note: $("#e-note").value });
+    $("#e-draft").onchange = () => save({ draft: $("#e-draft").value });
+    $("#email-dlg").addEventListener("close", () => { openId = null; load(); });
+
+    $("#msg").onclick = () => say("");
+    document.querySelectorAll("dialog").forEach((d) => d.addEventListener("close", () => {
+      if ($("#msg").parentElement === d) document.body.append($("#msg"));
+    }));
+    document.querySelectorAll("[data-close]").forEach((b) => b.onclick = () => b.closest("dialog").close());
+    document.querySelectorAll("dialog").forEach((d) => d.addEventListener("click", (e) => { if (e.target === d) d.close(); }));
+
+    const back = new URLSearchParams(location.search).get("gmail");
+    if (back) {
+      say(back === "connected" ? "Gmail is connected. Emails can now go to your Gmail drafts."
+                               : "Gmail wasn't connected. Try again, and allow access when Google asks.", back !== "connected");
+      history.replaceState(null, "", "/");
+    }
     load();
     loadStatus();
   </script>

@@ -8,7 +8,7 @@ The prompt is built to avoid the things that make cold email read as AI-written 
 stock openers, flattery, buzzwords, long paragraphs, bullet lists, em dashes and vague asks.
 Output is checked for those and rewritten once if any slip through.
 """
-import os, re, httpx
+import time, os, re, httpx
 
 MODES = ("placement", "collaboration")
 
@@ -96,9 +96,25 @@ def tidy(text):
 
 # ---------- providers ----------
 
+_ollama_seen = {"at": 0.0, "up": False}
+
+def ollama_running():
+    """True if a local Ollama server answers. Checked at most once a minute."""
+    now = time.time()
+    if now - _ollama_seen["at"] > 60:
+        try:
+            r = httpx.get(os.getenv("OLLAMA_URL", "http://127.0.0.1:11434") + "/api/tags", timeout=1.5)
+            _ollama_seen["up"] = r.status_code == 200
+        except httpx.HTTPError:
+            _ollama_seen["up"] = False
+        _ollama_seen["at"] = now
+    return _ollama_seen["up"]
+
 def provider():
+    """Open source first: a local Ollama model if it's running, then Gemini, then OpenAI."""
     p = os.getenv("AI_PROVIDER", "auto").lower()
     if p != "auto": return p
+    if ollama_running(): return "ollama"
     if os.getenv("GEMINI_API_KEY"): return "gemini"
     if os.getenv("OPENAI_API_KEY"): return "openai"
     return "ollama"
