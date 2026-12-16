@@ -104,7 +104,15 @@
 
     /* ---------- getting started ---------- */
     .setup { margin-bottom: 16px; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
-    .setup h2 { margin: 0 0 6px; font-size: 16px; }
+    .setup h2 { margin: 0; font-size: 16px; }
+    .setup-toggle {
+      width: 100%; justify-content: space-between; min-height: var(--tap); padding: 0;
+      border: 0; background: transparent; color: var(--ink); font-size: 16px; text-align: left;
+    }
+    .setup-toggle .hint { margin: 0 0 0 auto; font-weight: 400; }
+    .setup-toggle .chev { width: 9px; height: 9px; margin: 0 4px 0 4px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); transition: transform .15s; }
+    .setup-toggle[aria-expanded="false"] .chev { transform: rotate(-45deg); }
+    .setup ol[hidden] { display: none; }
     .setup ol { margin: 0; padding: 0; list-style: none; }
     .setup li { display: grid; grid-template-columns: 28px 1fr; gap: 6px 10px; padding: 10px 0; border-top: 1px solid var(--line); }
     .setup li:first-child { border-top: 0; }
@@ -336,8 +344,9 @@
     <p id="msg" role="status" aria-live="polite" hidden></p>
 
     <section id="setup" class="setup" hidden>
-      <h2>Getting started</h2>
-      <ol>
+      <h2><button id="setup-toggle" class="setup-toggle" type="button" aria-expanded="true" aria-controls="setup-steps">
+        Getting started <span id="setup-progress" class="hint"></span><span class="chev" aria-hidden="true"></span></button></h2>
+      <ol id="setup-steps">
         <li id="s-profile"><span class="tick">1</span><span class="text">Tell us about you and your organisation
           <p class="hint">The emails only use facts you write here.</p></span>
           <button class="secondary small" data-open="settings" type="button">Open settings</button></li>
@@ -771,6 +780,14 @@
         $("#" + id + " .tick").textContent = ok ? "✓" : Object.keys(steps).indexOf(id) + 1;
       }
       $("#setup").hidden = !("ai" in status) || (steps["s-profile"] && steps["s-ai"] && steps["s-jobs"]);
+      const done = Object.values(steps).filter(Boolean).length;
+      $("#setup-progress").textContent = `${done} of ${Object.keys(steps).length} done`;
+      showSetupSteps(localStorage.getItem("setupCollapsed") !== "1");
+    }
+
+    function showSetupSteps(open) {
+      $("#setup-steps").hidden = !open;
+      $("#setup-toggle").setAttribute("aria-expanded", String(open));
     }
 
     // ---------- finding jobs ----------
@@ -1010,9 +1027,24 @@
         $("#default-mode").value = c.default_mode;
         $("#max-age").value = c.max_age_days ?? 30;
         $("#max-exp").value = c.max_experience ?? "";
+        settingsSnapshot = settingsState();
         $("#settings-dlg").showModal();
       } catch (e) { say(e.message, true); }
     }
+
+    // Closing Settings without saving asks first, so typed changes aren't lost by a stray tap or Escape.
+    let settingsSnapshot = "";
+    const settingsState = () => [...$("#settings-dlg").querySelectorAll("input, textarea, select")]
+      .filter((el) => !el.closest("#keys-list"))
+      .map((el) => el.type === "checkbox" ? el.checked : el.value).join("\u0000");
+    function settingsChanged() {
+      const keyTyped = [...document.querySelectorAll("#keys-list [data-key]")].some((i) => i.value.trim())
+        || !!document.querySelector("#keys-list [data-clear]:checked");
+      return keyTyped || settingsState() !== settingsSnapshot;
+    }
+    const okToClose = (d) => d.id !== "settings-dlg" || !settingsChanged()
+      || confirm("Close Settings without saving? Your changes will be lost.");
+    function tryClose(d) { if (okToClose(d)) d.close(); }
 
     async function saveSettings() {
       const list = (v) => v.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
@@ -1043,6 +1075,11 @@
     $("#save-keys").onclick = saveKeys;
     $("#open-sites").onclick = testSites;
     $("#save-settings").onclick = saveSettings;
+    $("#setup-toggle").onclick = () => {
+      const open = $("#setup-steps").hidden;
+      localStorage.setItem("setupCollapsed", open ? "0" : "1");
+      showSetupSteps(open);
+    };
     $("#setup").onclick = (e) => {
       const b = e.target.closest("[data-open]");
       if (!b) return;
@@ -1092,8 +1129,9 @@
     document.querySelectorAll("dialog").forEach((d) => d.addEventListener("close", () => {
       if ($("#msg").parentElement === d) document.body.append($("#msg"));
     }));
-    document.querySelectorAll("[data-close]").forEach((b) => b.onclick = () => b.closest("dialog").close());
-    document.querySelectorAll("dialog").forEach((d) => d.addEventListener("click", (e) => { if (e.target === d) d.close(); }));
+    document.querySelectorAll("[data-close]").forEach((b) => b.onclick = () => tryClose(b.closest("dialog")));
+    document.querySelectorAll("dialog").forEach((d) => d.addEventListener("click", (e) => { if (e.target === d) tryClose(d); }));
+    $("#settings-dlg").addEventListener("cancel", (e) => { if (!okToClose(e.target)) e.preventDefault(); });   // Escape key
 
     const back = new URLSearchParams(location.search).get("gmail");
     if (back) {
