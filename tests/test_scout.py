@@ -481,7 +481,7 @@ def test_cron_sends_slack_digest_once(api, monkeypatch):
     monkeypatch.setattr(digest, "post", lambda hook, payload, client=None: posts.append(payload))
     client.post("/api/config", json={"roles": ["react"], "locations": ["India", "Remote"]})
     r = client.post("/api/cron/scout", headers={"Authorization": "Bearer s"}).json()
-    assert r["added"] == 2 and r["digest"] == {"sent": 1, "waiting": 0, "slack": "sent"}
+    assert r["added"] == 2 and {k: r["digest"][k] for k in ("sent", "waiting", "slack")} == {"sent": 1, "waiting": 0, "slack": "sent"}
     assert looked == ["f-1"] and "hr@zeta.in" in json.dumps(posts[0])
     r = client.post("/api/cron/scout", headers={"Authorization": "Bearer s"}).json()
     assert r["digest"]["sent"] == 0 and "no new India" in posts[1]["text"]
@@ -597,7 +597,7 @@ def test_email_digest_through_gmail(api, monkeypatch):
     monkeypatch.setattr(app, "gmail", lambda: FakeGmail())
     client.post("/api/config", json={"roles": ["react"], "locations": ["India"]})
     r = client.post("/api/cron/scout", headers={"Authorization": "Bearer s"}).json()
-    assert r["digest"] == {"sent": 1, "waiting": 0, "email": "sent"}
+    assert {k: r["digest"][k] for k in ("sent", "waiting", "email")} == {"sent": 1, "waiting": 0, "email": "sent"}
     msg = email.message_from_bytes(base64.urlsafe_b64decode(sent[0]))
     subj = str(email.header.make_header(email.header.decode_header(msg["subject"])))
     assert msg["to"] == "me@example.org" and subj.startswith("1 new India / fresher job")
@@ -696,3 +696,74 @@ def test_gmail_api_switched_off_is_explained(api, monkeypatch):
     client.post("/api/jobs/j1", json={"contact": "hr@acme.io", "draft": "Subject: hi\n\nHello"})
     r = client.post("/api/jobs/j1/gmail")
     assert r.status_code == 502 and "switched off" in r.json()["detail"]
+
+# ---------- automatic drafts ----------
+
+def test_partnership_prompt_says_where_we_saw_the_role():
+    p = writer.build_prompt({"title": "React Intern", "company": "Zeta", "source": "Himalayas", "url": "https://h/1",
+                             "domain": "zeta.in", "description": "Build UI"}, "partnership", "We are NavGurukul.", "Hire our students")
+    assert "Where we saw the role: Himalayas (https://h/1)" in p and "Their website: zeta.in" in p
+    assert "considering a few of our students" in p
+    assert "Where we saw" not in writer.build_prompt({"title": "x", "source": "Himalayas"}, "placement", "p", "q")
+
+def test_digest_writes_drafts_for_confirmed_emails_only(api, monkeypatch):
+    app, client = api
+    import base64, email, email.header
+    monkeypatch.setenv("CRON_SECRET", "s"); monkeypatch.setenv("DIGEST_EMAIL_TO", "me@example.org")
+    monkeypatch.setenv("GEMINI_API_KEY", "g"); monkeypatch.delenv("SLACK_WEBHOOK_URL", raising=False)
+    def fake_source(get, roles, locations):
+        yield sources._job("d-1", "React Developer", "Zeta", "https://z/1", "Himalayas", "Freshers welcome.", "Pune, India")
+        yield sources._job("d-2", "React Intern", "Zeta", "https://z/2", "Himalayas", "Freshers welcome.", "Pune, India")
+        yield sources._job("d-3", "React Trainee", "Guessco", "https://g/1", "Himalayas", "Freshers welcome.", "Delhi, India")
+    monkeypatch.setattr(sources, "AGGREGATORS", {"f": fake_source})
+    with app.db() as c: c.execute("update jobs set stage='Closed'")
+    found = {"Zeta": ("zeta.in", [{"email": "careers@zeta.in", "kind": "hr mailbox", "score": 90, "name": ""}]),
+             "Guessco": ("guessco.com", [{"email": "hr@guessco.com", "kind": "guess", "score": 30}])}
+    def fake_lookup(jid):
+        j = app.job(jid); dom, people = found[j["company"]]
+        app.update(jid, domain=dom, contacts=json.dumps(people))
+        return {"domain": dom, "contacts": people}
+    monkeypatch.setattr(app, "lookup_contacts", fake_lookup)
+    wrote = []
+    monkeypatch.setattr(app.writer, "write", lambda j, mode, *a, **k: wrote.append((j["id"], mode, j.get("source"))) or
+                        "Subject: students for your react role\n\nHi Zeta team,\nWe are NavGurukul.")
+    drafts, sent = [], []
+    class FakeGmail:
+        def users(self): return self
+        def drafts(self): self.kind = "draft"; return self
+        def messages(self): self.kind = "send"; return self
+        def create(self, userId, body): drafts.append(body["message"]["raw"]); return self
+        def send(self, userId, body): sent.append(body["raw"]); return self
+        def execute(self): return {}
+    monkeypatch.setattr(app, "load_token", lambda: "{}")
+    monkeypatch.setattr(app, "gmail", lambda: FakeGmail())
+    client.post("/api/config", json={"roles": ["react"], "locations": ["India"],
+                                     "profile": "I'm Asha at NavGurukul. Students learn React and Node."})
+    r = client.post("/api/cron/scout", headers={"Authorization": "Bearer s"}).json()
+    assert r["digest"]["drafts"] == {"drafted": 1}
+    assert len(wrote) == 1 and wrote[0][1] == "partnership" and wrote[0][2] == "Himalayas"   # one per company, never to a guess
+    draft = email.message_from_bytes(base64.urlsafe_b64decode(drafts[0]))
+    assert draft["to"] == "careers@zeta.in"
+    j = client.get(f"/api/jobs/{wrote[0][0]}").json()
+    assert j["stage"] == "Shortlisted" and j["mode"] == "partnership" and j["gmail_draft"] and j["contact"] == "careers@zeta.in"
+    digest_mail = email.message_from_bytes(base64.urlsafe_b64decode(sent[0]))
+    subj = str(email.header.make_header(email.header.decode_header(digest_mail["subject"])))
+    html = [p for p in digest_mail.walk() if p.get_content_type() == "text/html"][0].get_payload(decode=True).decode()
+    assert "1 draft ready in Gmail" in subj and "Drafts waiting in your Gmail (1)" in html and "NEW" in html
+    assert "Draft saved in your" in html
+    # Next run: nothing new, so no email and no second draft for Zeta.
+    r = client.post("/api/cron/scout", headers={"Authorization": "Bearer s"}).json()
+    assert len(sent) == 1 and len(drafts) == 1 and r["digest"]["drafts"]["drafted"] == 0
+
+def test_auto_drafts_need_profile_ai_and_gmail(api, monkeypatch):
+    app, client = api
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False); monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    c = app.cfg()
+    assert "About you" in app.drafts_blocked(c)
+    c["profile"] = "I'm Asha at NavGurukul."
+    assert "AI key" in app.drafts_blocked(c)
+    monkeypatch.setenv("GEMINI_API_KEY", "g"); monkeypatch.setattr(app, "load_token", lambda: None)
+    assert "Gmail" in app.drafts_blocked(c)
+    c["auto_draft"] = False
+    assert app.drafts_blocked(c) == "turned off in Settings"
+    assert client.post("/api/config", json={"auto_draft": "yes"}).status_code == 422

@@ -82,6 +82,7 @@ def job_text(j):
                      f"to {_esc(last.get('email'))} about {_esc(last.get('job_title'))} · status: {_esc(book.get('status'))}")
     elif book.get("status") in ("Partner", "Not interested"):
         lines.append(f"🤝 Company status: {_esc(book['status'])}")
+    if j.get("drafted"): lines.append(f"✍️ Draft saved in your Gmail, to {_esc(j.get('contact'))}")
     emails = [c for c in (j.get("contacts") or []) if c.get("email")][:3]
     if emails:
         lines.append("✉️ " + ", ".join(f"{c['email']} ({KIND.get(c.get('kind'), c.get('kind') or '')})" for c in emails))
@@ -89,10 +90,24 @@ def job_text(j):
         lines.append("✉️ No email found yet")
     return "\n".join(lines)[:2900]   # Slack's limit for one block is 3000 characters
 
-def message(picked, added, total_new, app_url=""):
+GMAIL_DRAFTS = "https://mail.google.com/mail/u/0/#drafts"
+NEW_TAG = '<b style="color:#b26b00">NEW</b> · '
+
+def drafts_lines(pending):
+    """One line per email waiting in Gmail drafts, for Slack and the plain-text email."""
+    return [f"{'NEW · ' if d.get('new') else ''}{d['title']} at {d['company']} → {d.get('contact') or '?'}"
+            f" (drafted {(d.get('gmail_draft') or '')[:10]})" for d in pending]
+
+def message(picked, added, total_new, app_url="", pending=()):
+    if pending:
+        text = (f"*✍️ {len(pending)} email{'s' if len(pending) != 1 else ''} waiting in your <{GMAIL_DRAFTS}|Gmail drafts>* "
+                "(review and send; then mark the job Emailed)\n" + "\n".join("• " + _esc(x) for x in drafts_lines(pending)[:20]))
+        extra = [{"type": "divider"}, {"type": "section", "text": {"type": "mrkdwn", "text": text[:2900]}}]
+    else:
+        extra = []
     if not picked:
         text = f"Opportunity Scout: no new India / fresher jobs this run ({added} new jobs in total)."
-        return {"text": text, "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]}
+        return {"text": text, "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": text}}] + extra}
     title = f"{len(picked)} new India / fresher job{'s' if len(picked) != 1 else ''}"
     sub = f"{added} new jobs found this run; {total_new} fit India and freshers"
     if total_new > len(picked): sub += f", showing the best {len(picked)} (the rest come next time)"
@@ -101,7 +116,7 @@ def message(picked, added, total_new, app_url=""):
               {"type": "context", "elements": [{"type": "mrkdwn", "text": sub}]}]
     for j in picked:
         blocks += [{"type": "divider"}, {"type": "section", "text": {"type": "mrkdwn", "text": job_text(j)}}]
-    return {"text": title, "blocks": blocks[:50]}
+    return {"text": title, "blocks": (blocks[:48 - len(extra)] + extra)}
 
 def post_with_token(token, channel, payload, client=None):
     """Posts with a Slack app token (xoxb-… for a bot, xoxp-… for a person) to a channel name or ID."""
@@ -155,11 +170,13 @@ def _h(s):
 def _safe(url):
     return url if re.match(r"https?://", url or "") else ""
 
-def subject(picked, when=""):
+def subject(picked, when="", drafted=0):
     n = len(picked)
-    return f"{n} new India / fresher job{'s' if n != 1 else ''}" + (f" · {when}" if when else "")
+    out = f"{n} new India / fresher job{'s' if n != 1 else ''}" if n else ""
+    if drafted: out += (", " if out else "") + f"{drafted} draft{'s' if drafted != 1 else ''} ready in Gmail"
+    return (out or "Opportunity Scout") + (f" · {when}" if when else "")
 
-def email_html(picked, added, total_new, app_url=""):
+def email_html(picked, added, total_new, app_url="", pending=()):
     """The digest as an email. Plain tables and inline styles, so it reads the same in Gmail and on phones."""
     head = (f"{added} new jobs found; {total_new} fit India and freshers"
             + (f", here are the best {len(picked)} (the rest come next time)" if total_new > len(picked) else ""))
@@ -180,6 +197,10 @@ def email_html(picked, added, total_new, app_url=""):
         if j.get("domain"): links.append(f'<a href="https://{_h(j["domain"])}" style="color:#1f6b55">{_h(j["domain"])}</a>')
         if url: links.append(f'<a href="{_h(url)}" style="color:#1f6b55">Full job description</a>')
         if links: rows.append(f'<div style="margin-top:6px;font-size:13px">{" · ".join(links)}</div>')
+        if j.get("drafted"):
+            rows.append(f'<div style="margin-top:6px;font-size:13px;background:#fff4d6;padding:6px 8px;border-radius:6px">'
+                        f'✍️ Draft saved in your <a href="{GMAIL_DRAFTS}" style="color:#1f6b55">Gmail drafts</a>, '
+                        f'to {_h(j.get("contact"))}. Read it, then send.</div>')
         emails = [c for c in (j.get("contacts") or []) if c.get("email")][:3]
         rows.append('<div style="margin-top:6px;font-size:13px">Email: ' + (", ".join(
             f'<a href="mailto:{_h(c["email"])}" style="color:#1f6b55">{_h(c["email"])}</a> '
@@ -192,19 +213,37 @@ def email_html(picked, added, total_new, app_url=""):
                         f'Contacted before: {book["emails_sent"]} email(s), last {_h((last.get("sent") or "")[:10])} to '
                         f'{_h(last.get("email"))} about {_h(last.get("job_title"))} · {_h(book.get("status"))}</div>')
         cards.append('<tr><td style="padding:14px 0;border-top:1px solid #e3e3e3">' + "".join(rows) + "</td></tr>")
+    drafts_html = ""
+    if pending:
+        items = "".join(
+            f'<tr><td style="padding:6px 0;border-top:1px solid #eee;font-size:14px">'
+            f'{NEW_TAG if d.get("new") else ""}'
+            f'<b>{_h(d["title"])}</b> at {_h(d["company"])}<br>'
+            f'<span style="color:#555;font-size:13px">to {_h(d.get("contact"))} · drafted {_h((d.get("gmail_draft") or "")[:10])}</span>'
+            f'</td></tr>' for d in pending[:30])
+        drafts_html = (f'<h3 style="margin:22px 0 4px;font-size:17px">✍️ Drafts waiting in your Gmail ({len(pending)})</h3>'
+                       f'<p style="margin:0 0 6px;color:#555;font-size:13px">Written for you, not sent. Open '
+                       f'<a href="{GMAIL_DRAFTS}" style="color:#1f6b55">Gmail drafts</a>, read each one, and send. '
+                       f'Then mark the job Emailed in the app.</p>'
+                       f'<table role="presentation" width="100%" cellspacing="0" cellpadding="0">{items}</table>')
     foot = f'<p style="font-size:13px;color:#777">Open <a href="{_h(app_url)}" style="color:#1f6b55">Opportunity Scout</a> to write to them.</p>' if app_url else ""
     return (f'<div style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;max-width:640px;margin:auto;color:#111">'
-            f'<h2 style="margin:0 0 4px;font-size:20px">{_h(subject(picked))}</h2>'
-            f'<p style="margin:0 0 8px;color:#555;font-size:14px">{_h(head)}</p>'
-            f'<table role="presentation" width="100%" cellspacing="0" cellpadding="0">{"".join(cards)}</table>{foot}</div>')
+            f'<h2 style="margin:0 0 4px;font-size:20px">{_h(subject(picked, drafted=sum(1 for d in pending if d.get("new"))))}</h2>'
+            + (f'<p style="margin:0 0 8px;color:#555;font-size:14px">{_h(head)}</p>'
+               f'<table role="presentation" width="100%" cellspacing="0" cellpadding="0">{"".join(cards)}</table>' if picked else "")
+            + f'{drafts_html}{foot}</div>')
 
-def email_text(picked, added, total_new, app_url=""):
-    out = [subject(picked), f"{added} new jobs found; {total_new} fit India and freshers.", ""]
+def email_text(picked, added, total_new, app_url="", pending=()):
+    out = [subject(picked, drafted=sum(1 for d in pending if d.get("new"))),
+           f"{added} new jobs found; {total_new} fit India and freshers.", ""]
     for j in picked:
         emails = ", ".join([c["email"] for c in (j.get("contacts") or []) if c.get("email")][:3])
         out += [f"{j['title']} at {j['company']}",
                 " · ".join(x for x in (j.get("city") or j.get("location"), j.get("experience"), j.get("salary")) if x),
                 snapshot(j.get("description")), f"Job: {j.get('url') or '-'}",
                 f"Website: https://{j['domain']}" if j.get("domain") else "", f"Email: {emails or 'none found yet'}", ""]
+    if pending:
+        out += [f"DRAFTS WAITING IN YOUR GMAIL ({len(pending)}): review and send, then mark the job Emailed.",
+                GMAIL_DRAFTS] + drafts_lines(pending)[:30] + [""]
     if app_url: out.append(f"Open Opportunity Scout: {app_url}")
     return "\n".join(x for x in out if x is not None)

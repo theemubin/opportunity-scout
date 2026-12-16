@@ -451,6 +451,7 @@
             <select id="e-mode">
               <option value="placement">Placement: offer students for this role</option>
               <option value="collaboration">Collaboration: propose a partnership</option>
+              <option value="partnership">Hiring partnership: introduce NavGurukul, collaborate, hire our students</option>
             </select>
           </div>
           <div>
@@ -549,6 +550,8 @@
       <label for="digest-exp">Daily digest: jobs asking for at most … years of experience</label>
       <input id="digest-exp" type="number" min="0" max="30" class="narrow">
       <p class="hint">After each scheduled search (09:00 and 18:00 India time), new jobs in India or open to India are emailed to you, with who to email. 1 means freshers. Jobs that don't say how much experience are included. It's sent from your connected Gmail.</p>
+      <label class="checks" style="margin-top:12px"><input id="auto-draft" type="checkbox"> Write a Gmail draft for each new job with a confirmed email</label>
+      <p class="hint" id="auto-draft-hint">After each digest, a hiring-partnership email (who NavGurukul is, what students learn, where you saw the role, and an offer to collaborate and share student profiles) is written for jobs whose address the company published, and saved to your Gmail drafts. Nothing is sent: you read and send each one. One per company; companies you've written to before are skipped. The digest lists every draft waiting.</p>
       <label for="digest-cities">Daily digest: only office jobs in these cities (one per line)</label>
       <textarea id="digest-cities" placeholder="Leave empty for all of India, e.g.&#10;Pune&#10;Bengaluru"></textarea>
       <p class="hint">Remote jobs open to India are always sent, since you can do them from any city. Bangalore or Bengaluru both work.</p>
@@ -573,10 +576,14 @@
         <textarea id="pitch-placement"></textarea>
         <label for="pitch-collaboration">Collaboration email: what you're proposing</label>
         <textarea id="pitch-collaboration"></textarea>
+        <label for="pitch-partnership">Hiring partnership email: what you're asking for</label>
+        <textarea id="pitch-partnership"></textarea>
+        <p class="hint">Used for the automatic drafts. The email also introduces you from “About you”: who you are, the programme's purpose, and the skills students learn. Put those facts there.</p>
         <label for="default-mode">Default email type</label>
         <select id="default-mode">
           <option value="placement">Placement</option>
           <option value="collaboration">Collaboration</option>
+          <option value="partnership">Hiring partnership</option>
         </select>
         <label for="style-sample">An email you wrote yourself (optional)</label>
         <textarea id="style-sample" placeholder="Paste a real email you sent. Only its tone is copied."></textarea>
@@ -782,7 +789,8 @@
       const tags = [];
       if (j.contact) tags.push(`To: ${esc(j.contact)}`);
       else if ((j.contacts || []).length) tags.push(`${j.contacts.length} contacts found`);
-      if (j.draft) tags.push("Email written");
+      if (j.gmail_draft && ["Found", "Shortlisted"].includes(j.stage)) tags.push("✍️ Draft in Gmail");
+      else if (j.draft) tags.push("Email written");
       return `<article class="job">
         <input type="checkbox" class="pick" data-id="${id}" ${selected.has(j.id) ? "checked" : ""} aria-label="Select ${esc(j.title)}">
         <div class="job-main">
@@ -922,7 +930,7 @@
       $("#e-domain").value = j.domain || "";
       $("#e-to").value = j.contact || "";
       $("#e-name").value = j.contact_name || "";
-      $("#e-mode").value = j.mode === "collaboration" ? "collaboration" : "placement";
+      $("#e-mode").value = ["collaboration", "partnership"].includes(j.mode) ? j.mode : "placement";
       $("#e-note").value = j.note || "";
       $("#e-draft").value = j.draft || "";
       $("#e-stage").innerHTML = STAGES.map((s) => `<option value="${s}" ${s === j.stage ? "selected" : ""}>${LABEL[s]}</option>`).join("");
@@ -1233,6 +1241,12 @@
         $("#digest-exp").value = c.digest_max_experience ?? 1;
         $("#digest-cities").value = (c.digest_cities || []).join("\n");
         $("#digest-email").value = c.digest_email || "";
+        $("#auto-draft").checked = c.auto_draft !== false;
+        $("#pitch-partnership").value = c.pitch_partnership || "";
+        const blocked = status.auto_draft_blocked;
+        $("#auto-draft-hint").dataset.base ??= $("#auto-draft-hint").textContent;
+        $("#auto-draft-hint").textContent = $("#auto-draft-hint").dataset.base +
+          (blocked && blocked !== "turned off in Settings" ? ` Not working yet: ${blocked}.` : "");
         settingsSnapshot = settingsState();
         $("#settings-dlg").showModal();
       } catch (e) { say(e.message, true); }
@@ -1277,6 +1291,8 @@
           max_experience: $("#max-exp").value.trim() === "" ? null : Math.max(0, Math.min(30, parseInt($("#max-exp").value, 10) || 0)),
           digest_cities: list($("#digest-cities").value),
           digest_email: $("#digest-email").value.trim(),
+          auto_draft: $("#auto-draft").checked,
+          pitch_partnership: $("#pitch-partnership").value,
           digest_max_experience: Math.max(0, Math.min(30, parseInt($("#digest-exp").value, 10) || 0))
         });
         $("#settings-dlg").close();
@@ -1336,8 +1352,13 @@
           const r = await api("/api/digest/send", "POST");
           const where = ["email", "slack"].filter((k) => r[k] === "sent").map((k) => k === "email" ? "your email" : "Slack").join(" and ");
           const failed = ["email", "slack"].filter((k) => String(r[k] || "").startsWith("failed")).map((k) => r[k]).join(" ");
-          say(r.sent ? `Sent ${r.sent} jobs to ${where}.${r.waiting ? ` ${r.waiting} more go next time.` : ""}${failed ? " " + failed : ""}`
-                     : "Nothing new to send: every India / fresher job has already gone out.", !!failed);
+          const d = r.drafts || {};
+          const drafted = d.drafted ? ` ${d.drafted} email${d.drafted > 1 ? "s" : ""} written and saved to your Gmail drafts.` :
+            d.skipped && d.skipped !== "turned off in Settings" ? ` No drafts written: ${d.skipped}.` : "";
+          const draftErr = (d.errors || []).length ? " Draft problem: " + d.errors.join("; ") : "";
+          say((r.sent ? `Sent ${r.sent} jobs to ${where}.${r.waiting ? ` ${r.waiting} more go next time.` : ""}`
+                      : "No new India / fresher jobs to send.") + drafted + (failed ? " " + failed : "") + draftErr,
+              !!failed || !!draftErr);
           await load(); loadStatus();
         } catch (err) { say("The digest wasn't sent. " + err.message, true); }
       });

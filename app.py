@@ -71,11 +71,18 @@ DEFAULT_CFG = {
                         "[There's no placement fee.]"),
     "pitch_collaboration": ("We're looking for hiring partners: companies who interview our graduates each "
                             "cohort, and can offer internships or a guest session for students."),
+    "pitch_partnership": ("We'd love to become a hiring partner: we can share 3 to 5 profiles of students matched to "
+                          "this role, with their GitHub projects, and set up interviews when it suits you. "
+                          "[There's no placement fee.] We're also open to internships or a guest session."),
     "style_sample": "",
-    "attachments": {"placement": [], "collaboration": []},
+    "attachments": {"placement": [], "collaboration": [], "partnership": []},
+    # After each digest, write a hiring-partnership email for each new job with a confirmed address
+    # (published by the company, not a guess) and save it to Gmail drafts. Nothing is sent.
+    "auto_draft": True,
+    "auto_draft_max": 8,       # most drafts per run
 }
 LIST_KEYS = ("roles", "locations", "boards", "greenhouse", "lever", "digest_cities")
-TEXT_KEYS = ("profile", "pitch_placement", "pitch_collaboration", "style_sample")
+TEXT_KEYS = ("profile", "pitch_placement", "pitch_collaboration", "pitch_partnership", "style_sample")
 
 def digest_email():
     """Where the digest is emailed: Settings, or else DIGEST_EMAIL_TO (set in Render, or saved as a key earlier)."""
@@ -128,7 +135,7 @@ def migrate():
             have = {r["name"] for r in c.execute("pragma table_info(jobs)").fetchall()}
         for col in ("location", "domain", "website", "contacts", "contact_name", "mode", "note",
                     "salary", "posted", "job_type", "level", "category", "exp_min", "experience",
-                    "region", "notified", "city"):
+                    "region", "notified", "city", "gmail_draft"):
             if col not in have: c.execute(f"alter table jobs add column {col} text default ''")
         if "region" not in have:  # work out India / not India for jobs saved before this existed
             for r in c.execute("select id,location,description from jobs").fetchall():
@@ -457,6 +464,62 @@ def send_email(to, subj, html, text):
     else:
         raise RuntimeError("No way to send email yet: connect Gmail, or add a Resend key or mail server in Settings.")
 
+# ---------- automatic drafts ----------
+
+CONFIRMED = ("from job post", "hr mailbox", "hr person", "person", "general inbox", "added by you")
+
+def confirmed_contact(j):
+    """The best address for a job that the company actually published (or you added), not a guess."""
+    found = [c for c in (j.get("contacts") or []) if c.get("email") and c.get("kind") in CONFIRMED]
+    chosen = next((c for c in found if c["email"] == j.get("contact")), None)
+    return chosen or (sorted(found, key=lambda c: -int(c.get("score") or 0))[0] if found else None)
+
+def drafts_blocked(c):
+    """Why automatic drafts can't be written right now, or ''."""
+    if not c.get("auto_draft"): return "turned off in Settings"
+    if "[Your name]" in c["profile"] or not c["profile"].strip(): return "fill in Settings → About you first"
+    if not (writer.ollama_running() or os.getenv("GEMINI_API_KEY") or os.getenv("OPENAI_API_KEY")):
+        return "add an AI key (Gemini) first"
+    if not load_token(): return "connect Gmail first"
+    return ""
+
+def auto_drafts(picked):
+    """Writes a hiring-partnership email for each job with a confirmed address and saves it to Gmail drafts.
+    One per company per run; skips companies you've already written to, marked Not interested, or that already
+    have a draft waiting. Moves the job to 'To email'. Marks each drafted job j["drafted"] for the digest."""
+    c = cfg()
+    why = drafts_blocked(c)
+    if why: return {"drafted": 0, "skipped": why}
+    done, errors, companies = 0, [], set()
+    waiting = {r["domain"] for r in rows("""select distinct domain from jobs where coalesce(gmail_draft,'')<>''
+                                            and stage in ('Found','Shortlisted') and coalesce(domain,'')<>''""")}
+    for j in picked:
+        if done >= c["auto_draft_max"]: break
+        who = confirmed_contact(j)
+        dom = j.get("domain") or ""
+        if not who or (dom and (dom in companies or dom in waiting)): continue
+        book = j.get("company_book") or {}
+        if book.get("emails_sent") or book.get("status") in ("Not interested", "Partner"): continue
+        full = job(j["id"])
+        if full["draft"] or full["stage"] not in ("Found", "Shortlisted"): continue
+        about = ""
+        if dom:
+            saved = row("select about from companies where domain=?", (dom,))
+            about = (saved or {}).get("about") or ""
+        try:
+            text = writer.write({**full, "domain": dom}, "partnership", c["profile"], c["pitch_partnership"],
+                                about=about, contact_name=who.get("name") or "", style_sample=c["style_sample"])
+            update(j["id"], draft=text, mode="partnership", contact=who["email"], contact_name=who.get("name") or "",
+                   stage="Shortlisted")
+            save_gmail_draft(job(j["id"]))
+        except HTTPException as e:   # Gmail refused: the rest would fail the same way
+            errors.append(str(e.detail)); break
+        except Exception as e:
+            errors.append(f"{j['company']}: {e}"[:200]); continue
+        j["drafted"], j["contact"] = True, who["email"]
+        companies.add(dom); done += 1
+    return {"drafted": done, **({"errors": errors} if errors else {})}
+
 def send_digest(added=0, app_url=""):
     """Sends the jobs not sent before that are in (or open to) India and fit freshers, after looking up who to
     email at each: by email (DIGEST_EMAIL_TO) and/or to Slack (SLACK_WEBHOOK_URL). Marks them sent if at least
@@ -481,20 +544,28 @@ def send_digest(added=0, app_url=""):
     with ThreadPoolExecutor(5) as pool:
         picked = list(pool.map(with_contacts, picked))
     for j in picked: j["company_book"] = company_summary(j.get("domain"))
+    drafts = auto_drafts(picked)
 
-    result, delivered = {"sent": 0, "waiting": len(fit) - len(picked)}, False
-    if "email" in targets and picked:
+    # Every email waiting in Gmail drafts (written by the app, not yet marked Emailed), newest first.
+    pending = rows("""select id,title,company,contact,contact_name,url,domain,gmail_draft from jobs
+                      where coalesce(gmail_draft,'')<>'' and stage in ('Found','Shortlisted')
+                      order by gmail_draft desc""")
+    new_ids = {j["id"] for j in picked if j.get("drafted")}
+    pending = [{**d, "new": d["id"] in new_ids} for d in pending]
+    result, delivered = {"sent": 0, "waiting": len(fit) - len(picked), "drafts": drafts}, False
+    if "email" in targets and (picked or new_ids):
         try:
             send_email(digest_email(),
-                       digest.subject(picked, time.strftime("%d %b, %H:%M")) + " · Opportunity Scout",
-                       digest.email_html(picked, added, len(fit), app_url), digest.email_text(picked, added, len(fit), app_url))
+                       digest.subject(picked, time.strftime("%d %b, %H:%M"), len(new_ids)) + " · Opportunity Scout",
+                       digest.email_html(picked, added, len(fit), app_url, pending),
+                       digest.email_text(picked, added, len(fit), app_url, pending))
             delivered = True; result["email"] = "sent"
         except Exception as e:
             print("digest email failed:", type(e).__name__, e)
             result["email"] = f"failed: {getattr(e, 'detail', None) or e}"[:400]
     if "slack" in targets:
         try:
-            post_to_slack(digest.message(picked, added, len(fit), app_url))
+            post_to_slack(digest.message(picked, added, len(fit), app_url, pending))
             delivered = True; result["slack"] = "sent"
         except Exception as e:
             print("slack digest failed:", type(e).__name__, e)
@@ -845,13 +916,14 @@ def status():
             "adzuna": bool(os.getenv("ADZUNA_APP_ID") and os.getenv("ADZUNA_APP_KEY")),
             "gmail": bool(load_token()) or (not HOSTED and (HERE / "credentials.json").exists()),
             "gmail_web": bool(web_client()), "hosted": HOSTED, "login": bool(app_password()),
-            "slack": bool(os.getenv("SLACK_WEBHOOK_URL")), "digest": digest_targets(), "mail": mail_method()}
+            "slack": bool(os.getenv("SLACK_WEBHOOK_URL")), "digest": digest_targets(), "mail": mail_method(),
+            "auto_draft_blocked": drafts_blocked(c)}
 
 @app.get("/api/jobs")
 def jobs():
     found = rows("""select id,title,company,url,source,stage,contact,contact_name,draft,location,
                     domain,contacts,mode,note,salary,posted,job_type,level,category,exp_min,experience,region,
-                    city,notified from jobs
+                    city,notified,gmail_draft from jobs
                     order by coalesce(nullif(posted,''), substr(cast(created as text),1,10)) desc, created desc""")
     out = []
     for r in found:
@@ -966,6 +1038,13 @@ def set_cfg(body: dict):
             if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 365:
                 raise HTTPException(422, "max_age_days must be a whole number from 0 to 365.")
             current[k] = v
+        elif k == "auto_draft":
+            if not isinstance(v, bool): raise HTTPException(422, "auto_draft must be true or false.")
+            current[k] = v
+        elif k == "auto_draft_max":
+            if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 25:
+                raise HTTPException(422, "auto_draft_max must be a whole number from 0 to 25.")
+            current[k] = v
         elif k == "digest_email":
             addrs = [a.strip() for a in str(v if isinstance(v, str) else "").split(",") if a.strip()]
             bad = [a for a in addrs if not contacts.EMAIL_RE.fullmatch(a)]
@@ -981,7 +1060,7 @@ def set_cfg(body: dict):
                 raise HTTPException(422, "max_experience must be empty or a whole number from 0 to 30.")
             current[k] = v
         elif k == "default_mode":
-            if v not in writer.MODES: raise HTTPException(422, "default_mode must be placement or collaboration.")
+            if v not in writer.MODES: raise HTTPException(422, f"default_mode must be one of: {', '.join(writer.MODES)}.")
             current[k] = v
         elif k == "sources":
             if not isinstance(v, dict): raise HTTPException(422, "sources must be an object.")
@@ -1034,10 +1113,8 @@ def draft(jid: str, body: Optional[dict] = None):
         raise HTTPException(503, str(e)) from e
     update(jid, draft=text, mode=mode); return {"draft": text, "mode": mode}
 
-@app.post("/api/jobs/{jid}/gmail")
-def to_gmail(jid: str):
-    j = job(jid)
-    if not j["contact"] or not j["draft"]: raise HTTPException(400, "Add a contact email and a draft first.")
+def save_gmail_draft(j):
+    """Puts the job's email in Gmail drafts (not sent). Returns (subject, number of attachments)."""
     subject, body = split_draft(j["draft"], f"{j['title']} at {j['company']}")
     files = cfg()["attachments"].get(j["mode"] or "placement", [])
     m = build_message(j["contact"], subject, body, files)
@@ -1047,9 +1124,17 @@ def to_gmail(jid: str):
         raise
     except Exception as e:
         raise HTTPException(502, gmail_problem(e) or f"Gmail said: {e}"[:300]) from e
+    with db() as c: c.execute("update jobs set gmail_draft=? where id=?", (now(), j["id"]))
+    return subject, len(files)
+
+@app.post("/api/jobs/{jid}/gmail")
+def to_gmail(jid: str):
+    j = job(jid)
+    if not j["contact"] or not j["draft"]: raise HTTPException(400, "Add a contact email and a draft first.")
+    subject, files = save_gmail_draft(j)
     update(jid, stage="Emailed")
     with db() as c: log_outreach(c, job(jid), "Gmail draft", subject)
-    return {"ok": True, "attachments": len(files)}
+    return {"ok": True, "attachments": files}
 
 # ---------- company directory routes ----------
 

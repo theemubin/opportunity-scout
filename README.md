@@ -97,6 +97,19 @@ and whether you've written to the company before. An email only goes out when th
 2. Settings → Keys and connections → **Send the digest to**: your email address (several: separate with commas).
 3. Click **Send digest now** in Settings to try it.
 
+### Automatic Gmail drafts
+With each digest, the app writes a **hiring partnership** email for each new job whose address is confirmed
+(in the job post, on the company's own site, or added by you; never a guess) and saves it to your Gmail
+drafts. Nothing is sent. The email says where you saw the role and what it needs, introduces your
+organisation, its purpose and what students learn (only from Settings → About you), and asks to collaborate
+and to consider your students. One draft per company; companies you've written to before, or marked Partner or
+Not interested, are skipped; at most 8 a run. The job moves to "To email" with a "Draft in Gmail" tag.
+
+The digest has a **Drafts waiting in your Gmail** section listing every draft not yet sent (new ones marked).
+After sending one from Gmail, mark the job Emailed in the app. Turn this off, or change what the email asks
+for, under Settings ("Write a Gmail draft…" and "Hiring partnership email"). It needs About you filled in, an AI
+key (Gemini) and Gmail connected; Settings says which is missing.
+
 ### Slack (optional)
 Under Settings → Keys and connections → Slack, paste either:
 - a **Slack token** and **channel**. Use a bot token (`xoxb-…`) from a Slack app with the `chat:write`

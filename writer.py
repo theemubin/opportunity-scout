@@ -1,8 +1,10 @@
 """Writes outreach emails with Gemini, OpenAI (or any OpenAI-compatible API), or a local Ollama model.
 
-Two kinds of email:
+Three kinds of email:
   placement      - "you're hiring for X; we have trained engineers who fit, can I send profiles?"
   collaboration  - "we'd like to set up a hiring/learning partnership with you" (introduces the org)
+  partnership    - introduces the organisation, what students learn and why, says where we saw their open
+                   role, and asks to collaborate and to consider our students for it (the automatic drafts)
 
 The prompt is built to avoid the things that make cold email read as AI-written or templated:
 stock openers, flattery, buzzwords, long paragraphs, bullet lists, em dashes and vague asks.
@@ -10,7 +12,9 @@ Output is checked for those and rewritten once if any slip through.
 """
 import time, os, re, httpx
 
-MODES = ("placement", "collaboration")
+MODES = ("placement", "collaboration", "partnership")
+# Body length in words. A partnership email introduces the organisation too, so it gets more room.
+LENGTH = {"placement": (70, 130), "collaboration": (70, 130), "partnership": (120, 180)}
 
 BANNED = [
     "i hope this email finds you well", "i hope this finds you well", "i hope you're doing well",
@@ -27,7 +31,7 @@ SYSTEM = """You write short first-contact emails that busy recruiters and founde
 You sound like a specific, real person typing a quick note between meetings, not a marketing team.
 
 How it must read:
-- 70 to 130 words in the body. Short paragraphs of 1 to 3 sentences. No bullet points, no bold, no headings.
+- {length} words in the body. Short paragraphs of 1 to 3 sentences. No bullet points, no bold, no headings.
 - Plain words. Contractions are fine. Vary sentence length. One small, honest human touch is fine.
 - Open with the reason you're writing to *them* specifically (the role they posted or something concrete
   about the company). Never open with your own name or organisation, and never with pleasantries.
@@ -54,17 +58,29 @@ COLLAB = """Goal: introduce our organisation and propose a collaboration (for ex
 internships, mentoring or a guest session; pick what fits the sender facts). Their open role is a good
 reason to write now, but the email is about working together, not one job."""
 
+PARTNERSHIP = """Goal: a first email to start a hiring partnership. In this order, briefly and in your own words:
+1. Why you're writing to them now: you saw their open role (name it) and where you saw it (given below).
+   Show you understood the role with one concrete detail from the post.
+2. Who the sender's organisation is and its purpose, using only the sender facts.
+3. What the students learn and build (skills from the sender facts), linked to what this role needs.
+4. The ask: would they be open to a collaboration, and to considering a few of our students for this role
+   or similar ones? Offer one easy next step (for example: share 3 profiles, or a 15-minute call).
+Keep it warm and specific. It is about working together over time, with this role as the reason to start."""
+
 def build_prompt(job, mode, profile, pitch, about="", contact_name="", style_sample="", note=""):
     greet = f"Address them by first name: {contact_name.split()[0]}." if contact_name else \
         "You don't know the reader's name: open with 'Hi there,' or 'Hi <Company> team,'."
     parts = [
-        PLACEMENT if mode == "placement" else COLLAB,
+        {"placement": PLACEMENT, "collaboration": COLLAB, "partnership": PARTNERSHIP}.get(mode, PLACEMENT),
         f"\nSENDER FACTS (the only facts you may use about the sender):\n{profile.strip()}",
         f"\nWHAT WE'RE OFFERING IN THIS EMAIL:\n{pitch.strip()}" if pitch.strip() else "",
         f"\nRECIPIENT: {greet}",
         f"\nCOMPANY: {job.get('company') or 'unknown'}",
         f"About the company (from their website): {about}" if about else "",
         f"\nROLE: {job.get('title')}" + (f" ({job.get('location')})" if job.get("location") else ""),
+        f"Where we saw the role: {job['source']}" + (f" ({job['url']})" if job.get("url") else "")
+        if mode == "partnership" and job.get("source") else "",
+        f"Their website: {job['domain']}" if mode == "partnership" and job.get("domain") else "",
         f"Job post (excerpt):\n{(job.get('description') or '')[:2500]}",
         f"\nEXTRA NOTE FROM THE SENDER, weave it in naturally: {note}" if note else "",
         f"\nHere is an email the sender wrote themselves. Match its tone, rhythm and sign-off style, "
@@ -72,14 +88,15 @@ def build_prompt(job, mode, profile, pitch, about="", contact_name="", style_sam
     ]
     return "\n".join(p for p in parts if p)
 
-def problems(text):
+def problems(text, mode="placement"):
     t = text.lower()
     found = [b for b in BANNED if b in t]
     if "—" in text: found.append("em dashes")
     if re.search(r"^\s*[-*•]\s", text, re.M): found.append("bullet points")
     if "!" in text: found.append("exclamation marks")
     body = text.split("\n", 2)[-1]
-    if len(body.split()) > 170: found.append("too long (keep the body under 130 words)")
+    most = LENGTH.get(mode, LENGTH["placement"])[1]
+    if len(body.split()) > most + 40: found.append(f"too long (keep the body under {most} words)")
     if not text.lstrip().lower().startswith("subject:"): found.append("missing 'Subject:' first line")
     return found
 
@@ -157,14 +174,15 @@ def call(system, prompt, client=None):
 
 def write(job, mode, profile, pitch, about="", contact_name="", style_sample="", note="", client=None):
     if mode not in MODES: mode = "placement"
-    system = SYSTEM.format(banned=", ".join(f'"{b}"' for b in BANNED))
+    lo, hi = LENGTH[mode]
+    system = SYSTEM.format(banned=", ".join(f'"{b}"' for b in BANNED), length=f"{lo} to {hi}")
     prompt = build_prompt(job, mode, profile, pitch, about, contact_name, style_sample, note)
     text = tidy(call(system, prompt, client))
-    issues = problems(text)
+    issues = problems(text, mode)
     if text and issues:
         retry = (prompt + f"\n\nYour previous draft is below. Rewrite it to fix these problems: "
                  f"{', '.join(issues)}. Keep everything else.\n---\n{text}\n---")
         better = tidy(call(system, retry, client))
-        if better and len(problems(better)) < len(issues): text = better
+        if better and len(problems(better, mode)) < len(issues): text = better
     if not text: raise RuntimeError(f"{provider()} returned an empty draft.")
     return text
