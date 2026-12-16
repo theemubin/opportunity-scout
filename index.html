@@ -1222,6 +1222,8 @@
       const site = safeURL("https://" + c.domain);
       body.innerHTML = `
         ${c.about ? `<p class="hint">${esc(c.about)}</p>` : ""}
+        ${c.status === "Not interested" ? "" : `<p><button class="small" data-co-email type="button">Write email</button>
+          <small class="meta">to start a partnership, even with no job open</small></p>`}
         <p>${site ? `<a href="${esc(site)}" target="_blank" rel="noopener noreferrer">${esc(c.domain)} ↗</a>` : esc(c.domain)}${c.first_seen ? ` · first seen ${esc(c.first_seen.slice(0, 10))}` : ""}</p>
         <label>Status</label>
         <select data-co="status">${book.statuses.map((st) => `<option ${st === c.status ? "selected" : ""}>${esc(st)}</option>`).join("")}</select>
@@ -1248,7 +1250,16 @@
       const box = e.target.closest(".co");
       if (!box) return;
       const domain = encodeURIComponent(box.dataset.domain);
-      if (e.target.matches("[data-co-save]")) {
+      if (e.target.matches("[data-co-email]")) {
+        await busy(e.target, async () => {
+          try {
+            const j = await api(`/api/companies/${domain}/email`, "POST");
+            $("#companies-dlg").close();
+            await load();
+            openJob(j.id);
+          } catch (err) { say(err.message, true); }
+        });
+      } else if (e.target.matches("[data-co-save]")) {
         await busy(e.target, async () => {
           try {
             await api(`/api/companies/${domain}`, "POST", { status: box.querySelector('[data-co="status"]').value,

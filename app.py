@@ -1455,6 +1455,30 @@ def edit_company(domain: str, body: dict):
         for k, v in changes.items(): c.execute(f"update companies set {k}=? where domain=?", (v, domain))
     return company_details(domain)
 
+@app.post("/api/companies/{domain}/email")
+def company_email(domain: str):
+    """Start an email to a company that has no job you're answering (Companies → Write email). It becomes an
+    entry under "To email", so finding contacts, writing, Gmail drafts, replies and follow-ups all work as for a job."""
+    co = row("select domain,name,about,status from companies where domain=?", (domain,))
+    if not co: raise HTTPException(404, "Company not found")
+    if co["status"] == "Not interested":
+        raise HTTPException(409, "This company is marked Not interested. Change its status first.")
+    jid = "co-" + re.sub(r"[^A-Za-z0-9_.-]+", "-", domain)
+    best = row("""select email,name from people where domain=? and coalesce(status,'')<>'Bounced'
+                  order by score desc, email""", (domain,)) or {}
+    name = co["name"] or domain
+    with db() as c:
+        if not c.execute("select 1 from jobs where id=?", (jid,)).fetchone():
+            c.execute("""insert into jobs(id,title,company,url,source,description,domain,website,mode,stage,
+                                          contact,contact_name,notified)
+                         values(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                      (jid, f"Partnership with {name}", name, f"https://{domain}", writer.COMPANY_SOURCE,
+                       co["about"] or "", domain, f"https://{domain}", "collaboration", "Shortlisted",
+                       best.get("email") or "", best.get("name") or "", now()))
+        else:   # writing to them again: bring it back to "To email" if you'd closed it
+            c.execute("update jobs set stage='Shortlisted' where id=? and stage in ('Found','Closed')", (jid,))
+    return job(jid)
+
 @app.post("/api/companies/{domain}/people")
 def add_person(domain: str, body: dict):
     """Add someone you know at a company (from LinkedIn, a referral, an event…). They're offered for every job there."""
