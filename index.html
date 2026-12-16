@@ -586,6 +586,9 @@
       <label for="max-age">Only jobs posted in the last … days</label>
       <input id="max-age" type="number" min="0" max="365" class="narrow">
       <p class="hint">30 is a good default. 0 keeps every job, however old.</p>
+      <label for="follow-up-days">Show "Follow up" when an email has had no reply for … days</label>
+      <input id="follow-up-days" type="number" min="0" max="60" class="narrow">
+      <p class="hint">5 is a good default. 0 turns it off.</p>
       <label for="max-exp">Skip jobs asking for more than … years of experience</label>
       <input id="max-exp" type="number" min="0" max="30" class="narrow" placeholder="Keep all">
       <p class="hint">For referring students, 1 or 2 works well. Leave empty to keep every job. Jobs that don't say are always kept.</p>
@@ -834,6 +837,8 @@
       const tags = [];
       if (j.contact) tags.push(`To: ${esc(j.contact)}`);
       else if ((j.contacts || []).length) tags.push(`${j.contacts.length} contacts found`);
+      if (j.bounced) tags.push("⚠️ Bounced: the address didn't work");
+      else if (j.follow_up) tags.push(`⏰ Follow up: no reply since ${esc(j.emailed_on)}`);
       if (j.gmail_draft && ["Found", "Shortlisted"].includes(j.stage)) tags.push("✍️ Draft in Gmail");
       else if (j.draft) tags.push("Email written");
       return `<article class="job">
@@ -850,6 +855,7 @@
         </div>
         <div class="actions">
           ${tab === "Found" ? `<button class="plain small" data-act="skip" data-id="${id}" type="button">Not interested</button>` : ""}
+          ${j.follow_up ? `<button class="plain small" data-act="followed" data-id="${id}" type="button">Followed up</button>` : ""}
           <button class="small" data-act="open" data-id="${id}" type="button">${j.draft ? "Open email" : "Write email"}</button>
         </div>
       </article>`;
@@ -1045,9 +1051,16 @@
     async function checkSentDrafts() {
       try {
         const r = await api("/api/gmail/check-drafts", "POST");
-        if (r.sent) {
-          await load();
-          say(`${r.sent} email${r.sent === 1 ? "" : "s"} you sent from Gmail moved to Emailed.`);
+        const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+        const news = [
+          r.sent ? `${plural(r.sent, "email")} you sent from Gmail moved to Emailed` : "",
+          r.replied ? `${r.replied} ${r.replied === 1 ? "reply" : "replies"} came in (moved to Replied)` : "",
+          r.bounced ? `${plural(r.bounced, "email")} bounced` : "",
+        ].filter(Boolean);
+        if (news.length) { await load(); say(news.join(". ") + "."); }
+        else if (r.needs_reconnect && !sessionStorage.getItem("reconnect-said")) {
+          sessionStorage.setItem("reconnect-said", "1");
+          say("To notice replies by itself, connect Gmail again (Settings → Gmail) and allow every box Google shows.");
         }
       } catch (e) { /* not connected or offline: the next visit tries again */ }
     }
@@ -1131,6 +1144,7 @@
         { n: s.drafts, label: "Drafts waiting in Gmail", href: "https://mail.google.com/mail/u/0/#drafts", hot: s.drafts > 0 },
         { n: st.Shortlisted || 0, label: "To email", go: { tab: "Shortlisted" } },
         { n: (st.Emailed || 0) + (st.Replied || 0) + (st.Interview || 0), label: `Emailed · ${st.Replied || 0} replied`, go: { tab: "Emailed" } },
+        { n: s.follow_ups || 0, label: "Follow-ups due", go: { tab: "Emailed" }, hot: s.follow_ups > 0 },
         { n: s.companies, label: `Companies · ${s.people} people`, companies: true },
       ];
       $("#tiles").innerHTML = tiles.map((t, i) => t.href
@@ -1361,6 +1375,7 @@
         $("#attach-collaboration").value = (c.attachments.collaboration || []).join("\n");
         $("#default-mode").value = c.default_mode;
         $("#max-age").value = c.max_age_days ?? 30;
+        $("#follow-up-days").value = c.follow_up_days ?? 5;
         $("#max-exp").value = c.max_experience ?? "";
         $("#digest-exp").value = c.digest_max_experience ?? 1;
         $("#digest-cities").value = (c.digest_cities || []).join("\n");
@@ -1414,6 +1429,7 @@
           attachments: { placement: lines($("#attach-placement").value), collaboration: lines($("#attach-collaboration").value) },
           default_mode: $("#default-mode").value,
           max_age_days: Math.max(0, Math.min(365, parseInt($("#max-age").value, 10) || 0)),
+          follow_up_days: Math.max(0, Math.min(60, parseInt($("#follow-up-days").value, 10) || 0)),
           max_experience: $("#max-exp").value.trim() === "" ? null : Math.max(0, Math.min(30, parseInt($("#max-exp").value, 10) || 0)),
           digest_cities: list($("#digest-cities").value),
           digest_email: $("#digest-email").value.trim(),
@@ -1509,6 +1525,10 @@
       if (!b) return;
       if (b.dataset.act === "open") openJob(b.dataset.id);
       else if (b.dataset.act === "skip") setStage([b.dataset.id], "Closed").catch((err) => say(err.message, true));
+      else if (b.dataset.act === "followed") {
+        try { await api(`/api/jobs/${encodeURIComponent(b.dataset.id)}/followed-up`, "POST"); await load(); say("Marked as followed up."); }
+        catch (err) { say(err.message, true); }
+      }
     };
     $("#list").addEventListener("toggle", (e) => {
       if (e.target.matches(".job-more") && e.target.open) loadDetails(e.target);
