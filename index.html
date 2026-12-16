@@ -290,6 +290,7 @@
       button, input, textarea, select { font-size: 15px; }
       .small { min-height: 34px; padding: 4px 12px; font-size: 13px; }
       .wide-only { display: inline; }
+      .narrow-only { display: none; }
       .bar { gap: 10px; padding: 12px var(--pad); }
       .bar h1 { font-size: 18px; }
       .bar h1 small { font-size: 13px; }
@@ -353,6 +354,7 @@
     <div class="bar">
       <h1>Opportunity Scout <small id="ai-line">Find jobs, find who to email, write a personal note</small></h1>
       <button id="open-sites" class="secondary" type="button" aria-label="Test job sites">Test<span class="wide-only">&nbsp;job</span>&nbsp;sites</button>
+      <button id="digest-now" class="secondary" type="button" title="Email the new India / fresher jobs now"><span class="wide-only">Send&nbsp;digest</span><span class="narrow-only">Digest</span></button>
       <button id="open-companies" class="secondary" type="button">Companies</button>
       <button id="open-settings" class="secondary" type="button">Settings</button>
       <button id="scout" type="button">Find new jobs</button>
@@ -647,6 +649,8 @@
       if (!r.ok) {
         let detail = await r.text();
         try { detail = JSON.parse(detail).detail || detail; } catch {}
+        // Render's own error page (the app was restarting or took too long) is HTML, not a message.
+        if (/^\s*</.test(detail)) detail = `The server didn't answer properly (error ${r.status}). It may have been restarting; try again in a minute.`;
         throw new Error(detail);
       }
       return r.json();
@@ -1318,18 +1322,28 @@
                  (r.expires ? " This token expires in about 12 hours: use a bot token (xoxb-…) for the daily runs." : ""), r.expires || !r.channel);
       } catch (err) { say(err.message, true); }
     });
-    $("#slack-now").onclick = (e) => busy(e.currentTarget, async () => {
-      try {
-        const to = $("#digest-email").value.trim();
-        if (to) await api("/api/config", "POST", { digest_email: to });   // use the address just typed, even before Save
-        const r = await api("/api/digest/send", "POST");
-        const where = ["email", "slack"].filter((k) => r[k] === "sent").map((k) => k === "email" ? "your email" : "Slack").join(" and ");
-        const failed = ["email", "slack"].filter((k) => String(r[k] || "").startsWith("failed")).map((k) => r[k]).join(" ");
-        say(r.sent ? `Sent ${r.sent} jobs to ${where}.${r.waiting ? ` ${r.waiting} more go next time.` : ""}${failed ? " " + failed : ""}`
-                   : "Nothing new to send: every India / fresher job has already gone out.", !!failed);
-        await load();
-      } catch (err) { say(err.message, true); }
-    });
+    // Send the digest now: from the top bar, or from Settings (which first saves the address just typed there).
+    async function sendDigest(button) {
+      await busy(button, async () => {
+        try {
+          const field = $("#digest-email");
+          if ($("#settings-dlg").open && field.value.trim()) await api("/api/config", "POST", { digest_email: field.value.trim() });
+          else if (!(status.digest || []).length) {
+            say("Add your email under Settings → “Send the daily digest to” first.", true);
+            await openSettings(); $("#digest-email").focus(); return;
+          }
+          say("Finding who to email at each company and sending the digest. This can take a minute…");
+          const r = await api("/api/digest/send", "POST");
+          const where = ["email", "slack"].filter((k) => r[k] === "sent").map((k) => k === "email" ? "your email" : "Slack").join(" and ");
+          const failed = ["email", "slack"].filter((k) => String(r[k] || "").startsWith("failed")).map((k) => r[k]).join(" ");
+          say(r.sent ? `Sent ${r.sent} jobs to ${where}.${r.waiting ? ` ${r.waiting} more go next time.` : ""}${failed ? " " + failed : ""}`
+                     : "Nothing new to send: every India / fresher job has already gone out.", !!failed);
+          await load(); loadStatus();
+        } catch (err) { say("The digest wasn't sent. " + err.message, true); }
+      });
+    }
+    $("#slack-now").onclick = (e) => sendDigest(e.currentTarget);
+    $("#digest-now").onclick = (e) => sendDigest(e.currentTarget);
     $("#list").onclick = async (e) => {
       const b = e.target.closest("[data-act]");
       if (!b) return;
