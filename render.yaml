@@ -1,0 +1,28 @@
+# Render blueprint: in Render, choose New > Blueprint and pick this GitHub repo.
+# Render asks for each value marked sync: false. See "Put it online" in the README.
+services:
+  - type: web
+    name: opportunity-scout
+    runtime: python
+    plan: free
+    region: singapore          # closest Render region to India; pick the same region for Neon
+    buildCommand: pip install -r requirements.txt
+    # --forwarded-allow-ips lets the app see it's served over https behind Render's proxy.
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
+    healthCheckPath: /healthz
+    autoDeploy: true           # every push to GitHub redeploys
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: DATABASE_URL       # Neon connection string (postgresql://...)
+        sync: false
+      - key: APP_PASSWORD       # the password to open the app
+        sync: false
+      - key: CRON_SECRET        # shared with the GitHub Action that finds new jobs on a schedule
+        generateValue: true
+      - key: GEMINI_API_KEY     # free AI key (Ollama can't run on Render)
+        sync: false
+      - key: GOOGLE_CLIENT_ID   # Gmail: a "Web application" OAuth client
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false

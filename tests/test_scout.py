@@ -1,11 +1,19 @@
 """Offline tests: every network call goes to a fake transport. Run with: python -m pytest -q"""
-import json, sys
+import json, os, sys
 from pathlib import Path
 import httpx, pytest
+
+# Tests always use a throwaway SQLite file, even when .env points the app at a real online database.
+os.environ["DATABASE_URL"] = ""
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import sources, contacts, writer
 RealClient = httpx.Client
+
+@pytest.fixture(autouse=True)
+def no_local_ollama(monkeypatch):
+    """Tests must not depend on whether Ollama happens to be running on this machine."""
+    monkeypatch.setattr(writer, "ollama_running", lambda: False)
 
 # ---------- matching ----------
 
@@ -47,6 +55,46 @@ def test_sources_parse():
     assert ash["location"] == "Bangalore, Remote"
     sr = list(sources.smartrecruiters(get, "gamma"))[0]
     assert sr["url"] == "https://jobs.smartrecruiters.com/gamma/77" and sr["company"] == "Gamma"
+
+@pytest.mark.parametrize("title,desc,level,want_min,want_text", [
+    ("Backend Developer", "You have 3-5 years of experience with Python. Founded 10 years ago.", "", "3", "3–5 yrs"),
+    ("Engineer", "Requirements: 2+ years of professional experience in Node; 1+ year AWS.", "", "2", "2+ yrs"),
+    ("React Developer", "Experience: 1 - 3 Yrs. Location: Pune", "", "1", "1–3 yrs"),
+    ("Engineer", "At least two years working with SQL.", "", "2", "2+ yrs"),
+    ("Engineer", "2 ~ 4 years of experience as a frontend engineer", "", "2", "2–4 yrs"),
+    ("Engineer", "6 months of experience with React is enough.", "", "0", "Fresher (0–1 yrs)"),
+    ("Frontend Developer", "Freshers can apply!", "", "0", "Fresher (0–1 yrs)"),
+    ("Software Engineer Intern", "", "", "0", "Fresher (0–1 yrs), guessed from title"),
+    ("Senior React Developer", "Great team.", "", "5", "5+ yrs, guessed from title"),
+    ("Engineer", "We have been in business for 15 years.", "Entry-level, Mid-level", "0", "Fresher (0–1 yrs), guessed from level"),
+    ("Engineer", "Nice office.", "", "", ""),
+])
+def test_experience_asked_for(title, desc, level, want_min, want_text):
+    e = sources.experience(title, desc, level)
+    assert (e["exp_min"], e["experience"]) == (want_min, want_text)
+
+def test_dates_salaries_and_recency():
+    assert sources.day(1797117159) == sources.day(1797117159000) == "2026-12-12"
+    assert sources.day("2026-12-11T04:56:20-05:00") == "2026-12-11"
+    assert sources.day("2026-12-09 16:26:12 UTC") == "2026-12-09"
+    assert sources.day("garbage") == "" and sources.day(None) == ""
+    assert sources.money(170000, 190000, "USD", "yearly") == "$170,000 to $190,000 a year"
+    assert sources.money(600000, None, "INR", "per-year-salary") == "₹600,000 a year"
+    assert sources.money(0, 0, "USD") == "" and sources.money(None, "x") == ""
+    assert sources.recent("", 30) and sources.recent("2001-01-01", 0)
+    assert not sources.recent("2001-01-01", 30)
+
+def test_jobicy_keeps_salary_date_and_type():
+    get = lambda url: {"jobs": [{"id": 1, "jobTitle": "React Dev", "companyName": "A", "url": "https://jobicy.com/1",
+                                 "jobGeo": "India", "pubDate": "2026-12-12T11:58:11+00:00", "salaryMin": 10,
+                                 "salaryMax": 20, "salaryCurrency": "USD", "salaryPeriod": "hourly",
+                                 "jobType": ["Full-Time"], "jobLevel": "Senior", "jobIndustry": ["Dev"]}]}
+    j = list(sources.jobicy(get, ["react"], []))[0]
+    assert (j["salary"], j["posted"], j["job_type"], j["level"], j["category"]) == \
+           ("$10 to $20 an hour", "2026-12-12", "Full-Time", "Senior", "Dev")
+
+def test_himalayas_ids_have_no_slashes():
+    assert sources.himalayas_id("https://himalayas.app/companies/acme/jobs/react-dev") == "him-acme-jobs-react-dev"
 
 def test_adzuna_skipped_without_key(monkeypatch):
     monkeypatch.delenv("ADZUNA_APP_ID", raising=False)
@@ -121,6 +169,40 @@ def test_guesses_then_hunter_when_site_has_nothing():
     assert top["email"] == "anita@empty.in" and top["name"] == "Anita Rao"
     assert {"careers@empty.in", "hr@empty.in"} <= {c["email"] for c in res["contacts"]}
 
+def test_follows_moved_domain_sitemap_and_script_emails():
+    """micro1.io -> micro1.ai; the contact page is only in the sitemap; one address only appears in page data."""
+    pages = {
+        ("micro1.io", "/"): (301, {"location": "https://www.micro1.ai/"}, ""),
+        ("www.micro1.ai", "/"): (200, {}, '<html><title>micro1</title><script>{"email":"talent@micro1.ai"}</script></html>'),
+        ("www.micro1.ai", "/sitemap.xml"): (200, {"content-type": "application/xml"},
+            "<urlset><loc>https://www.micro1.ai/company/reach-us-2024</loc><loc>https://www.micro1.ai/blog/x</loc></urlset>"),
+        ("www.micro1.ai", "/company/reach-us-2024"): (200, {}, "<p>Write to hello@micro1.ai</p>"),
+    }
+    def handler(request):
+        code, headers, body = pages.get((request.url.host, request.url.path), (404, {}, ""))
+        return httpx.Response(code, headers={"content-type": "text/html", **headers}, text=body)
+    res = contacts.find_contacts(RealClient(transport=httpx.MockTransport(handler)),
+                                 {"company": "micro1", "domain": "micro1.io", "description": ""},
+                                 mx=lambda d: True, hunter_key="", delay=0)
+    emails = [c["email"] for c in res["contacts"]]
+    assert res["domain"] == "micro1.ai"
+    assert emails[0] == "talent@micro1.ai" and "hello@micro1.ai" in emails
+
+def test_published_address_on_sister_domain_beats_guesses():
+    pages = {"/": '<html><a href="/contact">Contact</a></html>', "/contact": "<p>Mail Info@overturerede.com</p>"}
+    def handler(request):
+        body = pages.get(request.url.path)
+        return httpx.Response(200 if body else 404, text=body or "", headers={"content-type": "text/html"})
+    res = contacts.find_contacts(RealClient(transport=httpx.MockTransport(handler)),
+                                 {"company": "Overture Rede", "domain": "overturerede.in", "description": ""},
+                                 mx=lambda d: True, hunter_key="", delay=0)
+    assert res["contacts"][0]["email"] == "info@overturerede.com"
+    assert all(c["score"] < res["contacts"][0]["score"] for c in res["contacts"] if c["kind"] == "guess")
+
+def test_domain_guess_needs_the_company_name():
+    page = lambda u: (u, "<html><title>SYD | Sydney property</title></html>")
+    assert contacts.find_domain({"company": "Syd Life AI"}, page, lambda d: d == "syd.com") == ""
+
 def test_cached_company_is_not_crawled_again():
     calls = []
     cached = {"domain": "acme.io", "about": "x", "hunter_used": True,
@@ -159,6 +241,8 @@ def test_provider_selection(monkeypatch):
     assert writer.provider() == "ollama"
     monkeypatch.setenv("OPENAI_API_KEY", "x"); assert writer.provider() == "openai"
     monkeypatch.setenv("GEMINI_API_KEY", "x"); assert writer.provider() == "gemini"
+    monkeypatch.setattr(writer, "ollama_running", lambda: True)
+    assert writer.provider() == "ollama"   # open source first when it's running
 
 # ---------- app ----------
 
@@ -219,3 +303,128 @@ def test_scout_filters_and_dedupes(api, monkeypatch):
     assert r["added"] == 1
     titles = [j["title"] for j in client.get("/api/jobs").json()]
     assert titles.count("React Developer") == 1 and "Sales Manager" not in titles and "Backend Engineer" not in titles
+
+def test_experience_filter_setting_and_old_jobs(api, monkeypatch, tmp_path):
+    app, client = api
+    def fake_source(get, roles, locations):
+        yield sources._job("x-1", "React Developer", "A", "u", "X", "Freshers welcome", "India")
+        yield sources._job("x-2", "React Developer", "B", "u", "X", "Needs 4+ years of experience", "India")
+        yield sources._job("x-3", "React Developer", "C", "u", "X", "Nothing about it", "India")
+    monkeypatch.setattr(sources, "AGGREGATORS", {"x": fake_source})
+    assert client.post("/api/config", json={"max_experience": "two"}).status_code == 422
+    client.post("/api/config", json={"roles": ["react"], "locations": ["India"], "max_experience": 2})
+    client.post("/api/scout")
+    got = {j["company"]: j for j in client.get("/api/jobs").json() if j["source"] == "X"}
+    assert set(got) == {"A", "C"}, "4+ years is skipped; a post that doesn't say is kept"
+    assert got["A"]["exp_min"] == "0" and got["C"]["experience"] == ""
+    # Jobs saved before this feature get their experience read once on upgrade.
+    import sqlite3
+    old = tmp_path / "old.db"
+    with sqlite3.connect(old) as c:
+        c.execute("create table jobs(id text primary key, title text, company text, url text, source text, "
+                  "description text, stage text default 'Found', contact text default '', draft text default '', "
+                  "created timestamp default current_timestamp)")
+        c.execute("insert into jobs(id,title,description) values('o1','Dev','2-3 years of experience')")
+    monkeypatch.setattr(app, "DB", str(old)); app.migrate()
+    assert dict(app.job("o1"))["experience"] == "2–3 yrs"
+
+def test_keys_saved_from_the_page_masked_and_removable(api, monkeypatch):
+    app, client = api
+    monkeypatch.delenv("HUNTER_API_KEY", raising=False); monkeypatch.delenv("ADZUNA_APP_ID", raising=False)
+    r = client.post("/api/keys", json={"HUNTER_API_KEY": "hk_secret_123456789", "ADZUNA_APP_ID": "abc"})
+    keys = {k["name"]: k for k in r.json()}
+    assert keys["HUNTER_API_KEY"]["set"] and keys["HUNTER_API_KEY"]["value"] == "…6789"
+    assert "hk_secret" not in client.get("/api/keys").text, "a secret is never sent back in full"
+    assert keys["ADZUNA_APP_ID"]["value"] == "abc"          # not secret, shown as is
+    assert 'HUNTER_API_KEY=\'hk_secret_123456789\'' in (app.HERE / ".env").read_text()
+    import os; assert os.environ["HUNTER_API_KEY"] == "hk_secret_123456789"   # works without restart
+    client.post("/api/keys", json={"HUNTER_API_KEY": ""})
+    assert "HUNTER_API_KEY" not in (app.HERE / ".env").read_text() and "HUNTER_API_KEY" not in os.environ
+    assert client.post("/api/keys", json={"PATH": "x"}).status_code == 422
+    assert client.post("/api/keys", json={"HUNTER_API_KEY": "a\nB=1"}).status_code == 422
+    assert client.post("/api/keys", content='{"HUNTER_API_KEY":"x"}',
+                       headers={"content-type": "text/plain"}).status_code in (415, 422)
+    monkeypatch.delenv("ADZUNA_APP_ID", raising=False)
+
+# ---------- online: login, schedule, Postgres, Gmail sign-in ----------
+
+def test_password_login(api, monkeypatch):
+    app, client = api
+    monkeypatch.setenv("APP_PASSWORD", "correct horse")
+    assert client.get("/api/jobs").status_code == 401
+    r = client.get("/", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/login"
+    assert client.get("/healthz").json() == {"ok": True}, "health check stays open for Render"
+    async def no_wait(seconds): return None
+    monkeypatch.setattr(app.asyncio, "sleep", no_wait)
+    assert client.post("/login", data={"password": "wrong"}).status_code == 401
+    r = client.post("/login", data={"password": "correct horse"}, follow_redirects=False)
+    assert r.status_code == 303 and app.SESSION_COOKIE in r.cookies
+    assert client.get("/api/jobs").status_code == 200
+    monkeypatch.setenv("APP_PASSWORD", "changed")   # a new password signs everyone out
+    assert client.get("/api/jobs").status_code == 401
+
+def test_render_refuses_to_run_without_a_password(api, monkeypatch):
+    app, client = api
+    monkeypatch.delenv("APP_PASSWORD", raising=False)
+    monkeypatch.setattr(app, "ON_RENDER", True)
+    r = client.get("/api/jobs")
+    assert r.status_code == 503 and "APP_PASSWORD" in r.text
+
+def test_cron_needs_the_secret(api, monkeypatch):
+    app, client = api
+    monkeypatch.setenv("APP_PASSWORD", "pw")
+    monkeypatch.setattr(app, "scout", lambda: {"added": 3, "by_source": {}})
+    monkeypatch.delenv("CRON_SECRET", raising=False)
+    assert client.post("/api/cron/scout", headers={"Authorization": "Bearer "}).status_code == 401
+    monkeypatch.setenv("CRON_SECRET", "s3cret")
+    assert client.post("/api/cron/scout", headers={"Authorization": "Bearer nope"}).status_code == 401
+    assert client.post("/api/cron/scout", headers={"Authorization": "Bearer s3cret"}).json()["added"] == 3
+
+def test_postgres_sql_is_translated(monkeypatch):
+    import app
+    seen = []
+    class FakePg:
+        def execute(self, sql, params): seen.append((sql, params)); return self
+    conn = app.db.__new__(app.db); conn.c = FakePg()
+    monkeypatch.setattr(app, "DATABASE_URL", "postgresql://example")
+    conn.execute("select id from jobs where id like 'him-http%' and title=?", ["x"])
+    assert seen == [("select id from jobs where id like 'him-http%%' and title=%s", ("x",))]
+
+def test_settings_and_keys_are_kept_in_the_database_online(api, monkeypatch):
+    app, client = api
+    client.post("/api/config", json={"roles": ["react"]})
+    assert json.loads(app.setting("config"))["roles"] == ["react"]
+    monkeypatch.setattr(app, "HOSTED", True)
+    monkeypatch.delenv("HUNTER_API_KEY", raising=False)
+    client.post("/api/keys", json={"HUNTER_API_KEY": "hk_online_123456"})
+    assert app.setting("key:HUNTER_API_KEY") == "hk_online_123456"
+    assert not (app.HERE / ".env").exists(), "online, nothing is written to the server's files"
+    monkeypatch.delenv("HUNTER_API_KEY")
+    app.load_saved_keys()                       # after a restart
+    import os; assert os.environ["HUNTER_API_KEY"] == "hk_online_123456"
+    client.post("/api/keys", json={"HUNTER_API_KEY": ""})
+    assert app.setting("key:HUNTER_API_KEY") is None and "HUNTER_API_KEY" not in os.environ
+
+def test_gmail_web_sign_in(api, monkeypatch):
+    app, client = api
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "cid.apps.googleusercontent.com")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "csecret")
+    monkeypatch.setenv("PUBLIC_URL", "https://scout.example.com")
+    assert client.get("/api/status").json()["gmail_web"] is True
+    r = client.get("/auth/gmail", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("https://accounts.google.com/")
+    assert "redirect_uri=https%3A%2F%2Fscout.example.com%2Fauth%2Fgmail%2Fcallback" in r.headers["location"]
+    state = json.loads(app.setting("gmail_oauth"))["state"]
+    bad = client.get(f"/auth/gmail/callback?state=forged&code=x", follow_redirects=False)
+    assert bad.headers["location"] == "/?gmail=failed" and app.setting("gmail_oauth") is None
+    client.get("/auth/gmail", follow_redirects=False)
+    state = json.loads(app.setting("gmail_oauth"))["state"]
+    from google_auth_oauthlib.flow import Flow
+    def fake_fetch(self, code): self.oauth2session.token = {"access_token": "at", "refresh_token": "rt", "token_type": "Bearer",
+                                                                 "expires_at": __import__("time").time() + 3600}
+    monkeypatch.setattr(Flow, "fetch_token", fake_fetch)
+    ok = client.get(f"/auth/gmail/callback?state={state}&code=abc", follow_redirects=False)
+    assert ok.headers["location"] == "/?gmail=connected"
+    assert json.loads(app.load_token())["refresh_token"] == "rt"
+    assert client.get("/api/status").json()["gmail"] is True

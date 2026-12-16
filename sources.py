@@ -1,9 +1,11 @@
 """Job sources. Every source is a free public API; Adzuna is optional and needs a free key.
 
-Each fetcher yields dicts with: id, title, company, url, source, description, location, website.
+Each fetcher yields dicts with: id, title, company, url, source, description, location, website,
+salary, posted (YYYY-MM-DD), job_type, level, category.
 `website` is the company's own site when the source gives one (used to find contacts).
 """
 import os, re, html
+from datetime import datetime, timezone
 from urllib.parse import quote
 
 UA = {"User-Agent": "OpportunityScout/1.0 (NavGurukul placements; contact via repo)"}
@@ -14,27 +16,166 @@ def clean(h, limit=6000):
     text = re.sub(r"[ \t\r\f\v]+", " ", text)
     return re.sub(r"\n\s*\n+", "\n\n", text).strip()[:limit]
 
-def _job(id, title, company, url, source, description="", location="", website=""):
+def _text(v):
+    if isinstance(v, (list, tuple)): v = ", ".join(str(x) for x in v if x)
+    if isinstance(v, dict): v = v.get("label") or v.get("name") or ""
+    return str(v or "").strip()
+
+def _job(id, title, company, url, source, description="", location="", website="",
+         salary="", posted="", job_type="", level="", category=""):
     return {"id": id, "title": (title or "").strip(), "company": (company or "").strip(),
             "url": url or "", "source": source, "description": clean(description),
-            "location": (location or "").strip(), "website": website or ""}
+            "location": re.sub(r"(,\s*)+", ", ", (location or "")).strip(" ,"), "website": website or "",
+            "salary": _text(salary), "posted": day(posted), "job_type": _text(job_type).replace("_", " "),
+            "level": _text(level), "category": _text(category),
+            **experience(title, description, _text(level))}
+
+# ---------- experience ----------
+
+_WORDS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+          "nine": 9, "ten": 10, "twelve": 12, "fifteen": 15}
+_N = r"(\d{1,2}(?:\.\d)?|" + "|".join(_WORDS) + r")"
+_YRS = r"\s*(?:\(\s*\d+\s*\)\s*)?(?:years?|yrs?)\b"
+_EXP_NEAR = re.compile(r"experien|\bexp\b|of (?:professional|relevant|hands[- ]on|industry|work|commercial|"
+                       r"production|full[- ]time|software|engineering|development)|working (?:with|in|as|on)|"
+                       r"track record|background in", re.I)
+_YEAR_PATTERNS = [  # (regex, kind)
+    (re.compile(_N + r"\s*\+?\s*(?:-|–|—|~|to)\s*" + _N + r"\s*\+?" + _YRS, re.I), "range"),
+    (re.compile(r"(?:at least|minimum(?: of)?|min\.?|over|more than)\s*" + _N + r"\s*\+?" + _YRS, re.I), "plus"),
+    (re.compile(_N + r"\s*\+" + _YRS + r"|" + _N + _YRS + r"\s*(?:\+|or more|and above|plus)", re.I), "plus"),
+    (re.compile(_N + r"\s*\+?" + _YRS, re.I), "single"),
+]
+_MONTHS = re.compile(_N + r"\s*(?:\+|-\s*\d+)?\s*months?\b", re.I)
+_LABEL = re.compile(r"\b(?:experience|exp)\.?\s*(?:required|needed|level)?\s*[:\-]\s*" + _N +
+                    r"\s*(?:(?:-|–|—|~|to)\s*" + _N + r")?\s*(\+)?", re.I)
+_FRESHER = re.compile(r"\bfreshers?\b|no (?:prior |previous |professional |work )?experience (?:is )?"
+                      r"(?:required|needed|necessary)|(?:recent|fresh|new) (?:college )?grad(?:uate)?s?\b|"
+                      r"entry[- ]level|0\s*(?:-|–|to)\s*1\s*(?:years?|yrs?)", re.I)
+_TITLE_RULES = [  # checked against the job title, first match wins
+    (re.compile(r"\b(intern(ship)?|trainee|apprentice|fresher|graduate|entry[- ]level|new grad)\b", re.I), 0, 1),
+    (re.compile(r"\b(junior|jr\.?)\b", re.I), 0, 2),
+    (re.compile(r"\b(senior|sr\.?|lead|principal|staff|architect|head|director|manager|vp)\b", re.I), 5, None),
+    (re.compile(r"\bmid(-| )?(level|senior)?\b", re.I), 2, 5),
+]
+_LEVEL_RULES = [  # checked against the job site's own level field
+    (re.compile(r"intern|entry|graduate|fresher|student|trainee|no experience", re.I), 0, 1),
+    (re.compile(r"junior|associate", re.I), 0, 2),
+    (re.compile(r"mid|intermediate|experienced", re.I), 2, 5),
+    (re.compile(r"senior|lead|expert|principal|director|executive|manager", re.I), 5, None),
+]
+
+def _num(v):
+    v = v.lower()
+    return _WORDS[v] if v in _WORDS else int(float(v))
+
+def _years_in(text):
+    """The years of experience a post asks for, as (low, high or None), or None if it never says.
+    A year count only counts when the word experience (or similar) is close by, so "founded 10 years
+    ago" is ignored. With several counts ("3+ years Python, 1+ year AWS") the biggest low wins."""
+    best = None
+    for m in _LABEL.finditer(text):
+        lo, hi = _num(m.group(1)), (_num(m.group(2)) if m.group(2) else None)
+        best = max(best or (lo, hi), (lo, hi), key=lambda x: x[0])
+    taken = []
+    for rx, kind in _YEAR_PATTERNS:
+        for m in rx.finditer(text):
+            if any(a <= m.start() < b for a, b in taken): continue
+            near = text[max(0, m.start() - 50): m.end() + 80]
+            if not _EXP_NEAR.search(near) or re.search(r"\bold\b|\bago\b|in business|of age", text[m.end(): m.end() + 20], re.I):
+                continue
+            nums = [_num(g) for g in m.groups() if g]
+            lo, hi = nums[0], (nums[1] if kind == "range" and len(nums) > 1 else None)
+            if lo > 20 or (hi is not None and (hi < lo or hi > 25)): continue
+            taken.append((m.start(), m.end()))
+            if best is None or lo > best[0]: best = (lo, hi)
+    if best is None:
+        for m in _MONTHS.finditer(text):
+            if _EXP_NEAR.search(text[max(0, m.start() - 50): m.end() + 80]) and _num(m.group(1)) < 12:
+                return (0, 1)
+    return best
+
+def _years_text(lo, hi):
+    if lo == 0: return f"Fresher (0–{hi if hi is not None else 1} yrs)"
+    return f"{lo}–{hi} yrs" if hi is not None else f"{lo}+ yrs"
+
+def experience(title, description="", level=""):
+    """How much experience a job asks for.
+    Returns exp_min ('' when unknown, else the minimum years as text) and experience (what to show).
+    Order of trust: years written in the post, then words like "freshers" in the post, then the job
+    title (Intern, Junior, Senior…), then the job site's own level field. Guesses say so."""
+    text = f"{title or ''}\n{description or ''}"
+    years = _years_in(text)
+    if years:
+        lo, hi = years
+        return {"exp_min": str(lo), "experience": _years_text(lo, hi)}
+    if _FRESHER.search(text):
+        return {"exp_min": "0", "experience": "Fresher (0–1 yrs)"}
+    for rules, field, why in ((_TITLE_RULES, title or "", "title"), (_LEVEL_RULES, level or "", "level")):
+        hits = [(lo, hi) for rx, lo, hi in rules if rx.search(field)]
+        if hits:
+            lo, hi = min(hits)  # a site listing "Entry-level, Mid-level" is open to the lowest
+            return {"exp_min": str(lo), "experience": f"{_years_text(lo, hi)}, guessed from {why}"}
+    return {"exp_min": "", "experience": ""}
+
+def day(v):
+    """Any date the APIs use (ISO text, epoch seconds or milliseconds) as YYYY-MM-DD, or ''."""
+    if v in (None, "", 0): return ""
+    try:
+        if isinstance(v, (int, float)) or str(v).isdigit():
+            n = float(v)
+            return datetime.fromtimestamp(n / 1000 if n > 1e11 else n, timezone.utc).strftime("%Y-%m-%d")
+        return datetime.fromisoformat(str(v).strip().replace("Z", "+00:00").replace(" UTC", "")[:25]).strftime("%Y-%m-%d")
+    except (ValueError, OSError, OverflowError):
+        m = re.match(r"\d{4}-\d{2}-\d{2}", str(v))
+        return m.group(0) if m else ""
+
+SYMBOL = {"USD": "$", "INR": "₹", "EUR": "€", "GBP": "£"}
+
+def money(lo, hi, currency="", period=""):
+    """'₹6,00,000 to ₹9,00,000 a year' style text; '' when the post has no salary."""
+    def num(x):
+        try: x = float(x)
+        except (TypeError, ValueError): return 0
+        return x if x > 0 else 0
+    lo, hi = num(lo), num(hi)
+    if not (lo or hi): return ""
+    cur = (currency or "").upper()
+    sym = SYMBOL.get(cur, cur + " " if cur else "")
+    fmt = lambda x: f"{sym}{x:,.0f}"
+    text = f"{fmt(lo)} to {fmt(hi)}" if lo and hi and lo != hi else fmt(lo or hi)
+    m = re.search(r"year|annual|month|hour|week|day", (period or "").lower())
+    per = {"year": "a year", "annual": "a year", "month": "a month", "hour": "an hour",
+           "week": "a week", "day": "a day"}[m.group(0)] if m else ""
+    return f"{text} {per}".strip()
 
 # ---------- aggregators (search across many companies) ----------
 
+def himalayas_id(guid):
+    """'https://himalayas.app/companies/acme/jobs/dev' -> 'him-acme-jobs-dev' (ids must not contain '/')."""
+    return "him-" + re.sub(r"[^A-Za-z0-9_.-]+", "-", str(guid or "").replace("https://himalayas.app/companies/", "")).strip("-")
+
 def himalayas(get, roles, locations):
-    for offset in (0, 100, 200):
-        data = get(f"https://himalayas.app/jobs/api?limit=100&offset={offset}") or {}
-        for j in data.get("jobs", []):
-            loc = ", ".join(j.get("locationRestrictions") or []) or "Remote (worldwide)"
-            yield _job("him-" + str(j.get("guid")), j.get("title"), j.get("companyName"),
-                       j.get("applicationLink"), "Himalayas", j.get("description"), loc)
-        if len(data.get("jobs", [])) < 100: break
+    countries = [l for l in locations if l.lower() not in ("remote", "anywhere")]
+    for role in roles:
+        for country in countries or [""]:
+            q = f"https://himalayas.app/jobs/api/search?q={quote(role)}" + (f"&country={quote(country)}" if country else "")
+            for j in (get(q) or {}).get("jobs", []):
+                restrictions = j.get("locationRestrictions") or []
+                loc = ", ".join(restrictions[:4]) + (f" +{len(restrictions) - 4} more" if len(restrictions) > 4 else "")
+                yield _job(himalayas_id(j.get("guid")), j.get("title"), j.get("companyName"),
+                           j.get("applicationLink") or j.get("guid"), "Himalayas", j.get("description"),
+                           loc or "Remote (worldwide)",
+                           salary=money(j.get("minSalary"), j.get("maxSalary"), j.get("currency"), j.get("salaryPeriod")),
+                           posted=j.get("pubDate"), job_type=j.get("employmentType"), level=j.get("seniority"),
+                           category=(j.get("categories") or [])[:3])
 
 def remotive(get, roles, locations):
     for role in roles:
         for j in (get(f"https://remotive.com/api/remote-jobs?search={quote(role)}&limit=50") or {}).get("jobs", []):
             yield _job(f"rem-{j.get('id')}", j.get("title"), j.get("company_name"), j.get("url"),
-                       "Remotive", j.get("description"), j.get("candidate_required_location") or "Remote")
+                       "Remotive", j.get("description"), j.get("candidate_required_location") or "Remote",
+                       salary=j.get("salary"), posted=j.get("publication_date"), job_type=j.get("job_type"),
+                       category=j.get("category"))
 
 def arbeitnow(get, roles, locations):
     for page in (1, 2, 3):
@@ -43,34 +184,35 @@ def arbeitnow(get, roles, locations):
             loc = j.get("location") or ""
             if j.get("remote"): loc = (loc + ", Remote").strip(", ")
             yield _job("arb-" + str(j.get("slug")), j.get("title"), j.get("company_name"), j.get("url"),
-                       "Arbeitnow", j.get("description"), loc)
+                       "Arbeitnow", j.get("description"), loc, posted=j.get("created_at"),
+                       job_type=j.get("job_types"), category=j.get("tags"))
         if not data: break
 
 def remoteok(get, roles, locations):
     # RemoteOK asks that you link back to them; the posting URL points to remoteok.com.
-    data = get("https://remoteok.com/api") or []
-    for j in data[1:] if isinstance(data, list) else []:
-        if not isinstance(j, dict) or not j.get("id"): continue
-        yield _job(f"rok-{j['id']}", j.get("position"), j.get("company"), j.get("url"), "RemoteOK",
-                   j.get("description"), j.get("location") or "Remote")
+    seen = set()
+    for tag in [quote(r.replace(" ", "-")) for r in roles] or [""]:
+        data = get("https://remoteok.com/api" + (f"?tag={tag}" if tag else "")) or []
+        for j in data[1:] if isinstance(data, list) else []:
+            if not isinstance(j, dict) or not j.get("id") or j["id"] in seen: continue
+            seen.add(j["id"])
+            yield from _remoteok_job(j)
+
+def _remoteok_job(j):
+    yield _job(f"rok-{j['id']}", j.get("position"), j.get("company"), j.get("url"), "RemoteOK",
+               j.get("description"), j.get("location") or "Remote",
+               salary=money(j.get("salary_min"), j.get("salary_max"), "USD", "year"),
+               posted=j.get("date") or j.get("epoch"), category=(j.get("tags") or [])[:4])
 
 def jobicy(get, roles, locations):
     for role in roles:
         tag = quote(role.replace(" ", "-"))
         for j in (get(f"https://jobicy.com/api/v2/remote-jobs?count=50&tag={tag}") or {}).get("jobs", []):
             yield _job(f"jcy-{j.get('id')}", j.get("jobTitle"), j.get("companyName"), j.get("url"), "Jobicy",
-                       j.get("jobDescription"), j.get("jobGeo") or "Remote")
-
-def themuse(get, roles, locations):
-    locs = [l for l in locations if l.lower() != "remote"] or [""]
-    if any(l.lower() == "remote" for l in locations): locs.append("Flexible / Remote")
-    for loc in locs:
-        q = "&location=" + quote(loc) if loc else ""
-        for page in (0, 1):
-            for j in (get(f"https://www.themuse.com/api/public/jobs?category=Software%20Engineering&page={page}{q}") or {}).get("results", []):
-                yield _job(f"muse-{j.get('id')}", j.get("name"), (j.get("company") or {}).get("name"),
-                           (j.get("refs") or {}).get("landing_page"), "The Muse", j.get("contents"),
-                           ", ".join(l.get("name", "") for l in j.get("locations") or []))
+                       j.get("jobDescription"), j.get("jobGeo") or "Remote",
+                       salary=money(j.get("salaryMin"), j.get("salaryMax"), j.get("salaryCurrency"), j.get("salaryPeriod")),
+                       posted=j.get("pubDate"), job_type=j.get("jobType"), level=j.get("jobLevel"),
+                       category=j.get("jobIndustry"))
 
 def adzuna(get, roles, locations):
     """Strong for India. Free key: https://developer.adzuna.com (set ADZUNA_APP_ID / ADZUNA_APP_KEY)."""
@@ -86,31 +228,56 @@ def adzuna(get, roles, locations):
             for j in (get(url) or {}).get("results", []):
                 yield _job(f"adz-{j.get('id')}", j.get("title"), (j.get("company") or {}).get("display_name"),
                            j.get("redirect_url"), "Adzuna", j.get("description"),
-                           (j.get("location") or {}).get("display_name", ""))
+                           (j.get("location") or {}).get("display_name", ""),
+                           salary=money(j.get("salary_min"), j.get("salary_max"),
+                                        {"in": "INR", "gb": "GBP", "us": "USD"}.get(country, ""), "year"),
+                           posted=j.get("created"),
+                           job_type=" ".join(x for x in (j.get("contract_time"), j.get("contract_type")) if x),
+                           category=(j.get("category") or {}).get("label"))
 
 AGGREGATORS = {"himalayas": himalayas, "remotive": remotive, "arbeitnow": arbeitnow,
-               "remoteok": remoteok, "jobicy": jobicy, "themuse": themuse, "adzuna": adzuna}
+               "remoteok": remoteok, "jobicy": jobicy, "adzuna": adzuna}
+OFF_BY_DEFAULT = {"remotive"}
+
+# What each site is, for the "Test job sites" page.
+ABOUT = {
+    "himalayas": ("Himalayas", "https://himalayas.app", "Remote jobs worldwide, searchable by country"),
+    "remotive": ("Remotive", "https://remotive.com", "Free API now returns only ~12 jobs and ignores search; off by default"),
+    "arbeitnow": ("Arbeitnow", "https://www.arbeitnow.com", "Mostly Germany and Europe"),
+    "remoteok": ("RemoteOK", "https://remoteok.com", "Remote jobs, searched by tag; mostly US"),
+    "jobicy": ("Jobicy", "https://jobicy.com", "Remote jobs by tag"),
+    "adzuna": ("Adzuna", "https://www.adzuna.in", "Indian job market (needs a free key)"),
+}
 
 # ---------- company career boards (one company each) ----------
 # Add lines like "greenhouse:razorpay" in Settings. The slug is the bit in the board's URL.
 
 def greenhouse(get, slug):
     for j in (get(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true") or {}).get("jobs", []):
-        yield _job(f"gh-{j.get('id')}", j.get("title"), slug, j.get("absolute_url"), "Greenhouse",
-                   j.get("content"), (j.get("location") or {}).get("name", ""))
+        yield _job(f"gh-{j.get('id')}", j.get("title"), j.get("company_name") or slug, j.get("absolute_url"),
+                   "Greenhouse", j.get("content"), (j.get("location") or {}).get("name", ""),
+                   posted=j.get("first_published") or j.get("updated_at"),
+                   category=[d.get("name") for d in j.get("departments") or []])
 
 def lever(get, slug):
     data = get(f"https://api.lever.co/v0/postings/{slug}?mode=json")
     for j in data if isinstance(data, list) else []:
+        cats, pay = j.get("categories") or {}, j.get("salaryRange") or {}
         yield _job(f"lv-{j.get('id')}", j.get("text"), slug, j.get("hostedUrl"), "Lever",
-                   j.get("descriptionPlain") or j.get("description"), (j.get("categories") or {}).get("location", ""))
+                   j.get("descriptionPlain") or j.get("description"), cats.get("location", ""),
+                   salary=money(pay.get("min"), pay.get("max"), pay.get("currency"), pay.get("interval")),
+                   posted=j.get("createdAt"), job_type=cats.get("commitment"),
+                   category=[cats.get("department"), cats.get("team")])
 
 def ashby(get, slug):
-    for j in (get(f"https://api.ashbyhq.com/posting-api/job-board/{slug}") or {}).get("jobs", []):
+    for j in (get(f"https://api.ashbyhq.com/posting-api/job-board/{slug}?includeCompensation=true") or {}).get("jobs", []):
         loc = j.get("location") or ""
         if j.get("isRemote"): loc = (loc + ", Remote").strip(", ")
         yield _job(f"ash-{j.get('id')}", j.get("title"), slug, j.get("jobUrl"), "Ashby",
-                   j.get("descriptionPlain") or j.get("descriptionHtml"), loc)
+                   j.get("descriptionPlain") or j.get("descriptionHtml"), loc,
+                   salary=(j.get("compensation") or {}).get("compensationTierSummary") or "",
+                   posted=j.get("publishedAt"), job_type=re.sub(r"(?<=[a-z])(?=[A-Z])", " ", j.get("employmentType") or ""),
+                   category=[j.get("department"), j.get("workplaceType")])
 
 def workable(get, slug):
     data = get(f"https://apply.workable.com/api/v1/widget/accounts/{slug}?details=true") or {}
@@ -118,27 +285,41 @@ def workable(get, slug):
         loc = ", ".join(x for x in (j.get("city"), j.get("country")) if x)
         if j.get("telecommuting"): loc = (loc + ", Remote").strip(", ")
         yield _job(f"wk-{j.get('shortcode')}", j.get("title"), data.get("name") or slug, j.get("url"),
-                   "Workable", j.get("description"), loc)
+                   "Workable", j.get("description"), loc, posted=j.get("published_on") or j.get("created_at"),
+                   job_type=j.get("employment_type"), level=j.get("experience"),
+                   category=[j.get("department"), j.get("function")])
 
 def smartrecruiters(get, slug):
     for j in (get(f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=100") or {}).get("content", []):
         l = j.get("location") or {}
         loc = ", ".join(x for x in (l.get("city"), l.get("country")) if x) + (", Remote" if l.get("remote") else "")
         yield _job(f"sr-{j.get('id')}", j.get("name"), (j.get("company") or {}).get("name") or slug,
-                   f"https://jobs.smartrecruiters.com/{slug}/{j.get('id')}", "SmartRecruiters", "", loc.strip(", "))
+                   f"https://jobs.smartrecruiters.com/{slug}/{j.get('id')}", "SmartRecruiters", "", loc.strip(", "),
+                   posted=j.get("releasedDate"), job_type=j.get("typeOfEmployment"),
+                   level=j.get("experienceLevel"), category=j.get("function"))
 
 def recruitee(get, slug):
     for j in (get(f"https://{slug}.recruitee.com/api/offers/") or {}).get("offers", []):
+        pay = j.get("salary") or {}
         yield _job(f"rct-{j.get('id')}", j.get("title"), j.get("company_name") or slug, j.get("careers_url"),
-                   "Recruitee", j.get("description"), j.get("location") or "",
-                   website=f"https://{slug}.recruitee.com")
+                   "Recruitee", (j.get("description") or "") + (j.get("requirements") or ""), j.get("location") or "",
+                   website=f"https://{slug}.recruitee.com",
+                   salary=money(pay.get("min"), pay.get("max"), pay.get("currency"), pay.get("period")),
+                   posted=j.get("published_at") or j.get("created_at"),
+                   job_type=(j.get("employment_type_code") or "").replace("_", " "),
+                   level=(j.get("experience_code") or "").replace("_", " "), category=j.get("department"))
 
 BOARDS = {"greenhouse": greenhouse, "lever": lever, "ashby": ashby, "workable": workable,
           "smartrecruiters": smartrecruiters, "recruitee": recruitee}
 
 # ---------- matching ----------
 
-
+def recent(posted, max_days):
+    """Posts without a date are kept; dated posts older than max_days are not. max_days 0 = keep all."""
+    if not max_days or not posted: return True
+    try: age = (datetime.now(timezone.utc).date() - datetime.strptime(posted, "%Y-%m-%d").date()).days
+    except ValueError: return True
+    return age <= max_days
 
 def role_match(title, roles):
     t = (title or "").lower()
