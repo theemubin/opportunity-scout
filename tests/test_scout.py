@@ -1,7 +1,10 @@
 """Offline tests: every network call goes to a fake transport. Run with: python -m pytest -q"""
-import json, sys
+import json, os, sys
 from pathlib import Path
 import httpx, pytest
+
+# Tests always use a throwaway SQLite file, even when .env points the app at a real online database.
+os.environ["DATABASE_URL"] = ""
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import sources, contacts, writer
