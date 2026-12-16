@@ -110,6 +110,22 @@ the title (Intern, Junior, Graduate). Posts that don't say how much experience a
 limit under Settings → "Slack digest: jobs asking for at most … years". Each job is sent once; at most
 15 go in one message and the rest wait for the next run.
 
+### Company directory (kept for future outreach)
+Click **Companies** at the top. Every company the app learns about is kept in the database, with:
+- its website, what it does, the cities it hires in, and a status: New, Contacted, In conversation,
+  Partner or Not interested
+- everyone found or added there: email, name, role, where the address came from, and when you emailed them
+- every email sent: date, address, role and subject, and every job saved for the company
+- your own notes
+
+It grows by itself. Each contact lookup (yours, or the twice-daily Slack run) adds the company and its people,
+and each email sent (a Gmail draft, or moving a job to Emailed) is recorded. A company moves to Contacted or
+In conversation as its jobs move to Emailed, Replied or Interview. Partner and Not interested are only set by
+you and are never overwritten. Add people you know (from LinkedIn, a referral, an event) under the company:
+they're offered as contacts for every future job there. When a company you've written to before posts a new
+job, the email screen and the Slack digest say so. **Download companies (CSV)** gives one row per person;
+**Download all jobs (CSV)** is next to it.
+
 ### 4. Gmail online (one time)
 1. In Google Cloud Console (https://console.cloud.google.com), in your project with the **Gmail API**
    enabled, create an **OAuth client ID** of type **Web application**.

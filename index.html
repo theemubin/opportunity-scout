@@ -84,6 +84,12 @@
     .bar h1 small { display: block; overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
     .bar .secondary { min-height: 38px; padding: 6px 10px; font-size: 14px; border-color: var(--line); }
     .wide-only { display: none; }
+    /* On narrow phones the title gets its own line so the three header buttons fit beside nothing. */
+    @media (max-width: 479px) {
+      .bar { flex-wrap: wrap; }
+      .bar h1 { flex-basis: 100%; }
+      .bar .secondary { flex: 1; }
+    }
     /* The main action sits at the bottom, where a thumb reaches it. */
     #scout {
       position: fixed; z-index: 3; left: var(--pad); right: var(--pad); bottom: calc(12px + var(--safe-b));
@@ -190,6 +196,17 @@
     .badge { padding: 1px 9px; border-radius: 99px; font-size: 12px; font-weight: 600; }
     .badge.ok { background: var(--accent-soft); color: var(--accent); }
     .badge.warn { background: var(--warn-soft); color: var(--danger); }
+    .co { padding: 12px 0; border-top: 1px solid var(--line); }
+    .co summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; cursor: pointer; }
+    .co summary b { font-size: 16px; }
+    .co .meta { margin: 2px 0 0; }
+    .co-body { padding: 10px 0 4px; }
+    .co-body ul { margin: 4px 0 10px; padding-left: 18px; }
+    .co-body li { margin: 3px 0; overflow-wrap: anywhere; }
+    .co-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+    .co-tools #co-search { grid-column: 1 / -1; }
+    .co-add { display: grid; gap: 6px; grid-template-columns: 1fr; margin-top: 6px; }
+    .known { margin: 8px 0 0; padding: 8px 12px; border-radius: 10px; background: var(--accent-soft); font-size: 14px; }
     /* Sample jobs: one small card per job on a phone, a table when wide. */
     .site table { width: 100%; margin-top: 8px; border-collapse: collapse; font-size: 14px; }
     .site table, .site tbody, .site tr, .site td { display: block; }
@@ -336,6 +353,7 @@
     <div class="bar">
       <h1>Opportunity Scout <small id="ai-line">Find jobs, find who to email, write a personal note</small></h1>
       <button id="open-sites" class="secondary" type="button" aria-label="Test job sites">Test<span class="wide-only">&nbsp;job</span>&nbsp;sites</button>
+      <button id="open-companies" class="secondary" type="button">Companies</button>
       <button id="open-settings" class="secondary" type="button">Settings</button>
       <button id="scout" type="button">Find new jobs</button>
     </div>
@@ -407,6 +425,7 @@
           <button id="e-find" class="secondary" type="button">Find contacts</button>
         </div>
         <p class="hint">We read the job post and the company's own website for HR emails. Free, no account needed.</p>
+        <p id="e-known" class="known" hidden></p>
         <div id="e-contacts" class="contact-list"></div>
         <div class="row">
           <div>
@@ -470,6 +489,26 @@
       <button class="plain small" data-close type="button">Close</button>
     </div>
     <div class="dlg-body" id="sites-body"></div>
+  </dialog>
+
+  <!-- Company directory -->
+  <dialog id="companies-dlg" aria-labelledby="co-title">
+    <div class="dlg-head">
+      <div>
+        <h2 id="co-title">Companies</h2>
+        <p id="co-meta" class="meta">Every company the app has found contacts for or you've written to, kept for future outreach.</p>
+      </div>
+      <button class="plain small" data-close type="button">Close</button>
+    </div>
+    <div class="dlg-body">
+      <div class="co-tools">
+        <input id="co-search" type="search" placeholder="Search company, city, email or note…" aria-label="Search companies">
+        <select id="co-status" aria-label="Filter by status"></select>
+        <a class="button secondary small" href="/api/companies/export.csv" download>Download companies (CSV)</a>
+      </div>
+      <p class="hint">Grows by itself: each time contacts are looked up (by you, or for the Slack digest) and each time you email someone. A company moves to Contacted or In conversation as its jobs move; Partner and Not interested are yours to set. <a href="/api/jobs/export.csv" download>Download all jobs (CSV)</a></p>
+      <div id="co-list"></div>
+    </div>
   </dialog>
 
   <!-- Settings -->
@@ -878,6 +917,7 @@
       $("#e-gmail").title = status.gmail ? "" : "Gmail isn't connected yet. Use Copy email instead.";
       $("#e-gmail-hint").hidden = !!status.gmail;
       showContacts(j.contacts || [], j.contact);
+      showKnown(j.company_book);
       if (!$("#email-dlg").open) $("#email-dlg").showModal();
     }
 
@@ -977,6 +1017,109 @@
       await load();
       say(`${done} of ${ids.length} emails written.` + (noContact ? ` ${noContact} still need an email address.` : "") +
           " They're in “To email”. Open each one to read it before sending.", done < ids.length);
+    }
+
+    // ---------- company directory ----------
+
+    let book = { statuses: [], companies: [] };
+    async function openCompanies() {
+      $("#co-list").innerHTML = '<p class="hint">Loading…</p>';
+      if (!$("#companies-dlg").open) $("#companies-dlg").showModal();
+      try { book = await api("/api/companies"); } catch (e) { $("#co-list").innerHTML = `<p class="hint">${esc(e.message)}</p>`; return; }
+      const cur = $("#co-status").value;
+      $("#co-status").innerHTML = `<option value="">All statuses (${book.companies.length})</option>` + book.statuses.map((st) =>
+        `<option value="${esc(st)}" ${st === cur ? "selected" : ""}>${esc(st)} (${book.companies.filter((c) => c.status === st).length})</option>`).join("");
+      $("#co-meta").textContent = `${book.companies.length} companies · ${book.companies.reduce((n, c) => n + c.people, 0)} people saved · ` +
+        ((n) => `${n} email${n === 1 ? "" : "s"} sent`)(book.companies.reduce((n, c) => n + c.emails_sent, 0));
+      renderCompanies();
+    }
+
+    function renderCompanies() {
+      const q = $("#co-search").value.trim().toLowerCase();
+      const st = $("#co-status").value;
+      const list = book.companies.filter((c) => (!st || c.status === st) &&
+        (!q || [c.name, c.domain, c.cities, c.best, c.notes, c.about].some((v) => String(v || "").toLowerCase().includes(q))));
+      $("#co-list").innerHTML = list.length ? list.map((c) => `
+        <details class="co" data-domain="${esc(c.domain)}">
+          <summary><b>${esc(c.name || c.domain)}</b>
+            <span class="badge ${["In conversation", "Partner"].includes(c.status) ? "ok" : c.status === "Not interested" ? "warn" : ""}">${esc(c.status)}</span>
+            <span class="meta">${[c.domain, c.cities, `${c.people} ${c.people === 1 ? "person" : "people"}`, `${c.jobs} job${c.jobs === 1 ? "" : "s"}`,
+              c.emails_sent ? `emailed ${c.emails_sent}×, last ${c.last_contacted}` : "not contacted yet"].filter(Boolean).map(esc).join(" · ")}</span>
+          </summary>
+          <div class="co-body">Loading…</div>
+        </details>`).join("")
+        : `<p class="hint">${book.companies.length ? "No company matches." : "No companies yet. They appear here once contacts are looked up for a job."}</p>`;
+    }
+
+    async function loadCompany(box, force) {
+      if (box.dataset.loaded && !force) return;
+      box.dataset.loaded = "1";
+      const body = box.querySelector(".co-body");
+      let c;
+      try { c = await api(`/api/companies/${encodeURIComponent(box.dataset.domain)}`); }
+      catch (e) { body.textContent = e.message; return; }
+      const site = safeURL("https://" + c.domain);
+      body.innerHTML = `
+        ${c.about ? `<p class="hint">${esc(c.about)}</p>` : ""}
+        <p>${site ? `<a href="${esc(site)}" target="_blank" rel="noopener noreferrer">${esc(c.domain)} ↗</a>` : esc(c.domain)}${c.first_seen ? ` · first seen ${esc(c.first_seen.slice(0, 10))}` : ""}</p>
+        <label>Status</label>
+        <select data-co="status">${book.statuses.map((st) => `<option ${st === c.status ? "selected" : ""}>${esc(st)}</option>`).join("")}</select>
+        <label>Notes</label>
+        <textarea data-co="notes" placeholder="Who you met, what they need, when to follow up…">${esc(c.notes)}</textarea>
+        <button class="secondary small" data-co-save type="button">Save status and notes</button>
+        <h4>People (${c.people.length})</h4>
+        <ul>${c.people.map((p) => `<li><b>${esc(p.email)}</b>${p.name ? " · " + esc(p.name) : ""}${p.title ? " · " + esc(p.title) : ""}
+          <small class="meta">${esc(KIND[p.kind] ?? p.kind)}${p.status ? " · " + esc(p.status) + (p.last_emailed ? " " + esc(p.last_emailed.slice(0, 10)) : "") : ""}</small></li>`).join("") || "<li>Nobody saved yet.</li>"}</ul>
+        <div class="co-add">
+          <input data-add="email" type="email" placeholder="Add someone you know: name@${esc(c.domain)}">
+          <input data-add="name" placeholder="Name (optional)">
+          <input data-add="title" placeholder="Role, e.g. Talent lead (optional)">
+          <button class="secondary small" data-co-add type="button">Add person</button>
+        </div>
+        <h4>Emails sent (${c.outreach.length})</h4>
+        <ul>${c.outreach.map((o) => `<li>${esc(o.sent.slice(0, 10))} · ${esc(o.email)} · ${esc(o.job_title)}${o.subject ? ` · “${esc(o.subject)}”` : ""} <small class="meta">${esc(o.how)}</small></li>`).join("") || "<li>None yet.</li>"}</ul>
+        <h4>Jobs (${c.jobs.length})</h4>
+        <ul>${c.jobs.map((j) => `<li>${esc(j.title)} · ${esc(LABEL[j.stage] || j.stage)}${j.city ? " · " + esc(j.city) : ""}${j.posted ? " · " + esc(j.posted) : ""}</li>`).join("") || "<li>None saved.</li>"}</ul>`;
+    }
+
+    $("#co-list").addEventListener("toggle", (e) => { if (e.target.open) loadCompany(e.target); }, true);
+    $("#co-list").onclick = async (e) => {
+      const box = e.target.closest(".co");
+      if (!box) return;
+      const domain = encodeURIComponent(box.dataset.domain);
+      if (e.target.matches("[data-co-save]")) {
+        await busy(e.target, async () => {
+          try {
+            await api(`/api/companies/${domain}`, "POST", { status: box.querySelector('[data-co="status"]').value,
+                                                            notes: box.querySelector('[data-co="notes"]').value });
+            const c = book.companies.find((x) => x.domain === box.dataset.domain);
+            if (c) { c.status = box.querySelector('[data-co="status"]').value; c.notes = box.querySelector('[data-co="notes"]').value; }
+            say("Saved.");
+          } catch (err) { say(err.message, true); }
+        });
+      } else if (e.target.matches("[data-co-add]")) {
+        const v = (k) => box.querySelector(`[data-add="${k}"]`).value.trim();
+        await busy(e.target, async () => {
+          try {
+            await api(`/api/companies/${domain}/people`, "POST", { email: v("email"), name: v("name"), title: v("title") });
+            await loadCompany(box, true);
+            say("Added. They'll be offered for every job at this company.");
+          } catch (err) { say(err.message, true); }
+        });
+      }
+    };
+    $("#co-search").oninput = renderCompanies;
+    $("#co-status").onchange = renderCompanies;
+    $("#open-companies").onclick = openCompanies;
+
+    function showKnown(b) {
+      const el = $("#e-known");
+      if (!b || (!b.emails_sent && b.status === "New" && !b.notes)) { el.hidden = true; return; }
+      const last = b.last ? ` Last: ${b.last.sent.slice(0, 10)} to ${b.last.email} about ${b.last.job_title}.` : "";
+      el.textContent = `${b.name || b.domain} is “${b.status}” in Companies.` +
+        (b.emails_sent ? ` ${b.emails_sent} email${b.emails_sent > 1 ? "s" : ""} sent before.${last}` : "") +
+        (b.notes ? ` Notes: ${b.notes}` : "");
+      el.hidden = false;
     }
 
     // ---------- test job sites ----------

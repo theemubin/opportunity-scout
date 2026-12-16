@@ -143,8 +143,122 @@ def migrate():
                 c.execute("update jobs set id=? where id=?", (new, old))
         c.execute("""create table if not exists companies(domain text primary key, data text,
           updated timestamp default current_timestamp)""")
+        # The company directory: what we know about each company, kept for future outreach.
+        if DATABASE_URL:
+            have_co = {r["column_name"] for r in c.execute(
+                "select column_name from information_schema.columns where table_name='companies'").fetchall()}
+        else:
+            have_co = {r["name"] for r in c.execute("pragma table_info(companies)").fetchall()}
+        for col in ("name", "about", "cities", "status", "notes", "first_seen", "last_contacted"):
+            if col not in have_co: c.execute(f"alter table companies add column {col} text default ''")
+        new_book = not table_exists(c, "people")
+        c.execute("""create table if not exists people(email text primary key, domain text, name text default '',
+          title text default '', kind text default '', score integer default 0, source text default '',
+          status text default '', first_seen text default '', last_seen text default '', last_emailed text default '')""")
+        c.execute("""create table if not exists outreach(id text primary key, domain text, email text, job_id text,
+          job_title text, company text, subject text default '', mode text default '', how text default '',
+          sent text default '')""")
+        if new_book: backfill_book(c)
         # Settings, keys pasted in the page, and the Gmail sign-in. Online there's no other safe place for them.
         c.execute("create table if not exists settings(key text primary key, value text)")
+
+def table_exists(c, name):
+    if DATABASE_URL:
+        return bool(c.execute("select 1 from information_schema.tables where table_name=?", (name,)).fetchone())
+    return bool(c.execute("select 1 from sqlite_master where type='table' and name=?", (name,)).fetchone())
+
+def now(): return time.strftime("%Y-%m-%d %H:%M")
+
+# ---------- company directory ----------
+# Every company the app learns about, with everyone we found or added there and every email sent, so a
+# later job at the same company (or a collaboration email a year from now) starts from what we already know.
+
+COMPANY_STATUSES = ("New", "Contacted", "In conversation", "Partner", "Not interested")
+# A job moving to these stages moves its company forward (never back; Partner and Not interested are yours to set).
+STAGE_TO_STATUS = {"Emailed": "Contacted", "Replied": "In conversation", "Interview": "In conversation"}
+
+def _merge_list(old, new):
+    items = [x for x in (old or "").split(", ") + (new or "").split(", ") if x]
+    return ", ".join(dict.fromkeys(items))
+
+def remember_company(c, domain, name="", about="", city=""):
+    if not domain: return
+    old = c.execute("select name,about,cities,status from companies where domain=?", (domain,)).fetchone()
+    if not old:
+        c.execute("""insert into companies(domain,data,name,about,cities,status,notes,first_seen,last_contacted)
+                     values(?,?,?,?,?,'New','',?,'')""", (domain, "{}", name or "", about or "", city or "", now()))
+    else:
+        c.execute("update companies set name=?, about=?, cities=?, status=? where domain=?",
+                  (old["name"] or name or "", about or old["about"] or "", _merge_list(old["cities"], city),
+                   old["status"] or "New", domain))
+
+def remember_people(c, domain, found):
+    """Adds or refreshes people at a company. Keeps the best score and any name or title already known."""
+    for p in found:
+        email = (p.get("email") or "").strip().lower()
+        if not email: continue
+        old = c.execute("select name,title,kind,score,source from people where email=?", (email,)).fetchone()
+        if not old:
+            c.execute("""insert into people(email,domain,name,title,kind,score,source,status,first_seen,last_seen,last_emailed)
+                         values(?,?,?,?,?,?,?,'',?,?,'')""",
+                      (email, domain or email.split("@")[1], p.get("name") or "", p.get("title") or "",
+                       p.get("kind") or "", int(p.get("score") or 0), p.get("where") or p.get("source") or "", now(), now()))
+        else:
+            better = int(p.get("score") or 0) > int(old["score"] or 0)
+            c.execute("update people set name=?, title=?, kind=?, score=?, source=?, last_seen=? where email=?",
+                      (old["name"] or p.get("name") or "", old["title"] or p.get("title") or "",
+                       p.get("kind") if better else old["kind"], max(int(p.get("score") or 0), int(old["score"] or 0)),
+                       (p.get("where") or old["source"]) if better else old["source"], now(), email))
+
+def advance_company(c, domain, stage):
+    """Moves a company's status forward when one of its jobs moves to Emailed, Replied or Interview."""
+    want = STAGE_TO_STATUS.get(stage)
+    if not domain or not want: return
+    r = c.execute("select status from companies where domain=?", (domain,)).fetchone()
+    if not r: return
+    cur = r["status"] or "New"
+    if cur in ("Partner", "Not interested"): return
+    if COMPANY_STATUSES.index(want) > COMPANY_STATUSES.index(cur):
+        c.execute("update companies set status=? where domain=?", (want, domain))
+
+def log_outreach(c, j, how, subject=""):
+    """Records that we wrote to someone at this company about this job, once per job and address."""
+    email = (j.get("contact") or "").strip().lower()
+    if not email: return
+    domain = j.get("domain") or contacts.domain_of(email.split("@")[1])
+    if c.execute("select 1 from outreach where job_id=? and email=?", (j["id"], email)).fetchone(): return
+    c.execute("""insert into outreach(id,domain,email,job_id,job_title,company,subject,mode,how,sent)
+                 values(?,?,?,?,?,?,?,?,?,?)""",
+              (hashlib.sha1(f"{j['id']}|{email}".encode()).hexdigest()[:16], domain, email, j["id"], j.get("title") or "",
+               j.get("company") or "", subject, j.get("mode") or "", how, now()))
+    remember_company(c, domain, j.get("company") or "", city=j.get("city") or "")
+    remember_people(c, domain, [{"email": email, "name": j.get("contact_name") or "", "kind": "other", "where": "you emailed them"}])
+    c.execute("update people set status='Emailed', last_emailed=? where email=? and status in ('', 'Emailed')", (now(), email))
+    c.execute("update companies set last_contacted=? where domain=?", (now()[:10], domain))
+    advance_company(c, domain, "Emailed")
+
+def backfill_book(c):
+    """First run: fill the directory from the contact cache and the jobs already saved."""
+    for r in c.execute("select domain,data from companies").fetchall():
+        data = json.loads(r["data"] or "{}")
+        first = c.execute("select company,city from jobs where domain=? order by created", (r["domain"],)).fetchall()
+        cities = ""
+        for f in first: cities = _merge_list(cities, f.get("city") or "")
+        c.execute("update companies set name=?, about=?, cities=?, status='New', first_seen=? where domain=?",
+                  (first[0]["company"] if first else "", data.get("about", ""), cities, now(), r["domain"]))
+        remember_people(c, r["domain"], data.get("contacts") or [])
+    for j in c.execute("""select id,title,company,domain,contact,contact_name,mode,stage,city from jobs
+                          where stage in ('Emailed','Replied','Interview') and coalesce(contact,'')<>''""").fetchall():
+        log_outreach(c, dict(j), "marked emailed")
+        advance_company(c, j["domain"] or contacts.domain_of(j["contact"].split("@")[1]), j["stage"])
+
+def company_summary(domain):
+    """What the email dialog and Slack show: status, last contact and how many emails were sent there."""
+    if not domain: return None
+    r = row("select domain,name,status,last_contacted,notes from companies where domain=?", (domain,))
+    if not r: return None
+    sent = rows("select email,job_title,sent from outreach where domain=? order by sent desc", (domain,))
+    return {**r, "emails_sent": len(sent), "last": sent[0] if sent else None}
 
 def setting(key, default=None):
     r = row("select value from settings where key=?", (key,))
@@ -289,6 +403,7 @@ def send_digest(added=0, app_url=""):
         return j
     with ThreadPoolExecutor(5) as pool:
         picked = list(pool.map(with_contacts, picked))
+    for j in picked: j["company_book"] = company_summary(j.get("domain"))
 
     digest.post(hook, digest.message(picked, added, len(fit), app_url))
     if picked:
@@ -320,9 +435,17 @@ def lookup_contacts(jid, refresh=False):
     if res["domain"]:
         site_only = [x for x in res["contacts"] if x["where"] != "job post"]
         with db() as c:
-            c.execute("""insert into companies(domain,data,updated) values(?,?,current_timestamp)
-                         on conflict(domain) do update set data=excluded.data, updated=excluded.updated""",
-                      (res["domain"], json.dumps({**res, "contacts": site_only})))
+            remember_company(c, res["domain"], j["company"], res.get("about", ""), j.get("city", ""))
+            c.execute("update companies set data=?, updated=current_timestamp where domain=?",
+                      (json.dumps({**res, "contacts": site_only}), res["domain"]))
+            remember_people(c, res["domain"], res["contacts"])
+            # People saved earlier (added by you, or found for another job) are offered too.
+            seen = {x["email"] for x in res["contacts"]}
+            for p in c.execute("select email,name,title,kind,score,source from people where domain=?", (res["domain"],)).fetchall():
+                if p["email"] not in seen:
+                    res["contacts"].append({"email": p["email"], "name": p["name"], "title": p["title"],
+                                            "kind": p["kind"], "score": p["score"], "where": p["source"] or "saved"})
+            res["contacts"].sort(key=lambda x: -int(x.get("score") or 0))
     best = res["contacts"][0] if res["contacts"] else {}
     changes = {"contacts": json.dumps(res["contacts"]), "domain": res["domain"]}
     if not j["contact"] and best:
@@ -639,7 +762,9 @@ def export_jobs():
                     headers={"Content-Disposition": 'attachment; filename="opportunity-scout.csv"'})
 
 @app.get("/api/jobs/{jid}")
-def job_details(jid: str): return job(jid)
+def job_details(jid: str):
+    j = job(jid)
+    return {**j, "company_book": company_summary(j["domain"])}
 
 @app.post("/api/jobs/bulk-stage")
 def bulk_stage(body: dict):
@@ -654,6 +779,9 @@ def bulk_stage(body: dict):
         if len(conn.execute(f"select id from jobs where id in ({ph})", ids).fetchall()) != len(ids):
             raise HTTPException(404, "One or more selected jobs were not found.")
         conn.execute(f"update jobs set stage=? where id in ({ph})", [stage, *ids])
+        for j in conn.execute(f"select * from jobs where id in ({ph})", ids).fetchall():
+            if stage in STAGE_TO_STATUS and j["contact"]: log_outreach(conn, dict(j), "marked emailed")
+            advance_company(conn, j["domain"], stage)
     return {"updated": len(ids), "stage": stage}
 
 @app.post("/api/scout")
@@ -748,7 +876,13 @@ def patch(jid: str, body: dict):
     if "stage" in changes and changes["stage"] not in STAGES: raise HTTPException(422, "Unknown stage.")
     if "mode" in changes and changes["mode"] not in writer.MODES: raise HTTPException(422, "Unknown mode.")
     if "domain" in changes: changes["domain"] = contacts.domain_of(changes["domain"])
-    update(jid, **changes); return job(jid)
+    update(jid, **changes)
+    j = job(jid)
+    if changes.get("stage") in STAGE_TO_STATUS:
+        with db() as c:
+            if j["contact"]: log_outreach(c, j, "marked emailed")
+            advance_company(c, j["domain"], changes["stage"])
+    return j
 
 @app.post("/api/jobs/{jid}/find-contact")
 def find_contact(jid: str, body: Optional[dict] = None):
@@ -777,4 +911,91 @@ def to_gmail(jid: str):
     files = cfg()["attachments"].get(j["mode"] or "placement", [])
     m = build_message(j["contact"], subject, body, files)
     gmail().users().drafts().create(userId="me", body={"message": {"raw": base64.urlsafe_b64encode(m.as_bytes()).decode()}}).execute()
-    update(jid, stage="Emailed"); return {"ok": True, "attachments": len(files)}
+    update(jid, stage="Emailed")
+    with db() as c: log_outreach(c, job(jid), "Gmail draft", subject)
+    return {"ok": True, "attachments": len(files)}
+
+# ---------- company directory routes ----------
+
+def _people_by_domain():
+    out = {}
+    for p in rows("select * from people order by score desc"):
+        out.setdefault(p["domain"], []).append(p)
+    return out
+
+@app.get("/api/companies")
+def list_companies():
+    people = _people_by_domain()
+    jobs_at = {}
+    for r in rows("select domain, count(*) as n from jobs where coalesce(domain,'')<>'' group by domain"):
+        jobs_at[r["domain"]] = int(r["n"])
+    sent = {}
+    for r in rows("select domain, count(*) as n from outreach group by domain"):
+        sent[r["domain"]] = int(r["n"])
+    out = []
+    for c in rows("select domain,name,about,cities,status,notes,first_seen,last_contacted from companies"):
+        ps = people.get(c["domain"], [])
+        out.append({**c, "status": c["status"] or "New", "people": len(ps),
+                    "best": ps[0]["email"] if ps else "", "jobs": jobs_at.get(c["domain"], 0),
+                    "emails_sent": sent.get(c["domain"], 0)})
+    # Live conversations first, then partners, then everyone contacted, then new; "Not interested" last.
+    # Within each, the most recently contacted first, then by name.
+    order = {"In conversation": 0, "Partner": 1, "Contacted": 2, "New": 3, "Not interested": 4}
+    out.sort(key=lambda x: (x["name"] or x["domain"]).lower())
+    out.sort(key=lambda x: x["last_contacted"] or "", reverse=True)
+    out.sort(key=lambda x: order.get(x["status"], 3))
+    return {"statuses": COMPANY_STATUSES, "companies": out}
+
+@app.get("/api/companies/export.csv")
+def export_companies():
+    """One row per person, with their company's details. Companies with nobody saved get one row."""
+    cols = ("company", "domain", "status", "cities", "email", "name", "title", "found_where", "person_status",
+            "last_emailed", "company_last_contacted", "notes")
+    people = _people_by_domain()
+    output = io.StringIO(newline="")
+    w = csv.writer(output); w.writerow(cols)
+    for c in rows("select * from companies order by name"):
+        for p in people.get(c["domain"]) or [{}]:
+            values = [c["name"], c["domain"], c["status"] or "New", c["cities"], p.get("email"), p.get("name"),
+                      p.get("title"), p.get("source"), p.get("status"), p.get("last_emailed"), c["last_contacted"], c["notes"]]
+            values = ["" if v is None else str(v) for v in values]
+            w.writerow(["'" + v if v.startswith(("=", "+", "-", "@", "\t", "\r")) else v for v in values])
+    return Response(output.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="companies.csv"'})
+
+@app.get("/api/companies/{domain}")
+def company_details(domain: str):
+    c = row("select domain,name,about,cities,status,notes,first_seen,last_contacted from companies where domain=?", (domain,))
+    if not c: raise HTTPException(404, "Company not found")
+    return {**c, "status": c["status"] or "New",
+            "people": rows("select email,name,title,kind,score,source,status,first_seen,last_emailed from people "
+                           "where domain=? order by score desc", (domain,)),
+            "jobs": rows("select id,title,stage,city,posted,url from jobs where domain=? order by created desc", (domain,)),
+            "outreach": rows("select email,job_title,subject,how,sent from outreach where domain=? order by sent desc", (domain,))}
+
+@app.post("/api/companies/{domain}")
+def edit_company(domain: str, body: dict):
+    if not row("select 1 from companies where domain=?", (domain,)): raise HTTPException(404, "Company not found")
+    changes = {}
+    if "status" in body:
+        if body["status"] not in COMPANY_STATUSES: raise HTTPException(422, "Unknown status.")
+        changes["status"] = body["status"]
+    for k in ("notes", "name"):
+        if k in body:
+            if not isinstance(body[k], str) or len(body[k]) > 5000: raise HTTPException(422, f"{k} must be text.")
+            changes[k] = body[k].strip()
+    with db() as c:
+        for k, v in changes.items(): c.execute(f"update companies set {k}=? where domain=?", (v, domain))
+    return company_details(domain)
+
+@app.post("/api/companies/{domain}/people")
+def add_person(domain: str, body: dict):
+    """Add someone you know at a company (from LinkedIn, a referral, an event…). They're offered for every job there."""
+    email = contacts.usable(str(body.get("email") or ""))
+    if not email: raise HTTPException(422, "That doesn't look like an email address.")
+    name, title = str(body.get("name") or "")[:200].strip(), str(body.get("title") or "")[:200].strip()
+    with db() as c:
+        remember_company(c, domain, str(body.get("company") or ""))
+        remember_people(c, domain, [{"email": email, "name": name, "title": title, "kind": "added by you",
+                                     "score": 92, "where": "added by you"}])
+    return company_details(domain)

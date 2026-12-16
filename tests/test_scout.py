@@ -513,3 +513,60 @@ def test_digest_city_list():
     assert [digest.fits(j, 1, ["bangalore"]) for j in (pune, blr, remote, india)] == [False, True, True, False]
     assert all(digest.fits(j, 1, []) for j in (pune, blr, remote, india))
     assert "*Pune*" in digest.job_text({**pune, "title": "Dev", "company": "A", "location": "Pune, MH"})
+
+# ---------- company directory ----------
+
+def test_company_directory_builds_and_is_reused(api, monkeypatch):
+    app, client = api
+    monkeypatch.setattr(app.httpx, "Client", lambda **kw: fake_site([]))
+    monkeypatch.setattr(contacts, "has_mx", lambda d: True)
+    monkeypatch.setenv("HUNTER_API_KEY", "")
+    client.post("/api/jobs/j1/find-contact")
+    book = client.get("/api/companies").json()
+    acme = next(c for c in book["companies"] if c["domain"] == "acme.io")
+    assert acme["name"] == "Acme" and acme["status"] == "New" and acme["people"] >= 1 and acme["jobs"] >= 1
+
+    # Someone you know at the company is offered for the next job there.
+    r = client.post("/api/companies/acme.io/people", json={"email": "Priya.Shah@acme.io", "name": "Priya Shah", "title": "Talent lead"})
+    assert any(p["email"] == "priya.shah@acme.io" for p in r.json()["people"])
+    assert client.post("/api/companies/acme.io/people", json={"email": "nope"}).status_code == 422
+    found = client.post("/api/jobs/j2/find-contact").json()
+    assert "priya.shah@acme.io" in [c["email"] for c in found["contacts"]]
+
+    # Emailing moves the company forward and is remembered.
+    client.post("/api/jobs/j2", json={"contact": "priya.shah@acme.io", "stage": "Emailed"})
+    d = client.get("/api/companies/acme.io").json()
+    assert d["status"] == "Contacted" and d["outreach"][0]["email"] == "priya.shah@acme.io"
+    assert next(p for p in d["people"] if p["email"] == "priya.shah@acme.io")["status"] == "Emailed"
+    client.post("/api/jobs/j2", json={"stage": "Emailed"})   # same job again: not logged twice
+    assert len(client.get("/api/companies/acme.io").json()["outreach"]) == 1
+    client.post("/api/jobs/bulk-stage", json={"ids": ["j2"], "stage": "Replied"})
+    assert client.get("/api/companies/acme.io").json()["status"] == "In conversation"
+    assert client.get("/api/jobs/j1").json()["company_book"]["emails_sent"] == 1
+
+    # Your own status is never overwritten by job stages.
+    client.post("/api/companies/acme.io", json={"status": "Partner", "notes": "Hired 2 in 2026"})
+    client.post("/api/jobs/j1", json={"contact": "hr@acme.io", "stage": "Interview"})
+    assert client.get("/api/companies/acme.io").json()["status"] == "Partner"
+    assert client.post("/api/companies/acme.io", json={"status": "Best"}).status_code == 422
+
+    csv_text = client.get("/api/companies/export.csv").text
+    assert "priya.shah@acme.io" in csv_text and "Hired 2 in 2026" in csv_text
+
+def test_directory_backfilled_from_existing_data(api):
+    app, client = api
+    with app.db() as c:
+        c.execute("drop table people"); c.execute("drop table outreach")
+        c.execute("insert into companies(domain,data) values(?,?)",
+                  ("acme.io", json.dumps({"about": "Payments", "contacts": [{"email": "hr@acme.io", "kind": "hr mailbox", "score": 90, "where": "x"}]})))
+        c.execute("update jobs set stage='Emailed', contact='hr@acme.io' where id='j1'")
+    app.migrate()
+    d = client.get("/api/companies/acme.io").json()
+    assert d["name"] == "Acme" and d["about"] == "Payments" and d["status"] == "Contacted"
+    assert [p["email"] for p in d["people"]] == ["hr@acme.io"] and len(d["outreach"]) == 1
+
+def test_slack_mentions_earlier_contact():
+    import digest
+    j = {"title": "Dev", "company": "A", "region": "India", "company_book": {"emails_sent": 2, "status": "Contacted",
+         "last": {"sent": "2026-12-01 10:00", "email": "hr@a.com", "job_title": "Intern"}}}
+    assert "Contacted before: 2 email(s), last 2026-12-01 to hr@a.com about Intern" in digest.job_text(j)

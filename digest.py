@@ -52,7 +52,7 @@ def pick(jobs, max_experience=1, size=15):
 
 KIND = {"from job post": "in the job post", "hr mailbox": "HR inbox on their site", "hr person": "HR person",
         "person": "person at company", "general inbox": "general inbox", "guess": "guess, not confirmed",
-        "other": "found online"}
+        "other": "found online", "added by you": "added by you"}
 
 def _esc(s):
     return str(s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -75,6 +75,13 @@ def job_text(j):
     if j.get("domain"): links.append(f"<https://{j['domain']}|{j['domain']}>")
     if j.get("url"): links.append(f"<{j['url']}|Full job description>")
     if links: lines.append("🔗 " + " · ".join(links))
+    book = j.get("company_book") or {}
+    if book.get("emails_sent"):
+        last = book.get("last") or {}
+        lines.append(f"🤝 Contacted before: {book['emails_sent']} email(s), last {last.get('sent', '')[:10]} "
+                     f"to {_esc(last.get('email'))} about {_esc(last.get('job_title'))} · status: {_esc(book.get('status'))}")
+    elif book.get("status") in ("Partner", "Not interested"):
+        lines.append(f"🤝 Company status: {_esc(book['status'])}")
     emails = [c for c in (j.get("contacts") or []) if c.get("email")][:3]
     if emails:
         lines.append("✉️ " + ", ".join(f"{c['email']} ({KIND.get(c.get('kind'), c.get('kind') or '')})" for c in emails))
