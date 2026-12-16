@@ -389,6 +389,7 @@ def scout():
                           j.get("exp_min", ""), j.get("experience", ""), j.get("region", ""),
                           j.get("city", "")))
             added += 1
+    set_setting("last_scout", now())
     return {"added": added, "by_source": report}
 
 # ---------- the digest (email and Slack) ----------
@@ -577,6 +578,7 @@ def send_digest(added=0, app_url=""):
         with db() as conn:
             for j in picked: conn.execute("update jobs set notified=? where id=?", (stamp, j["id"]))
     result["sent"] = len(picked)
+    if delivered or new_ids: set_setting("last_digest", now())
     return result
 
 # ---------- contacts ----------
@@ -918,6 +920,21 @@ def status():
             "gmail_web": bool(web_client()), "hosted": HOSTED, "login": bool(app_password()),
             "slack": bool(os.getenv("SLACK_WEBHOOK_URL")), "digest": digest_targets(), "mail": mail_method(),
             "auto_draft_blocked": drafts_blocked(c)}
+
+@app.get("/api/summary")
+def summary():
+    """The numbers on the home page."""
+    c = cfg()
+    by_stage = {r["stage"]: int(r["n"]) for r in rows("select stage, count(*) as n from jobs group by stage")}
+    fits = sum(1 for r in rows("select region, exp_min, city from jobs where stage='Found'")
+               if digest.fits(r, c["digest_max_experience"], c["digest_cities"]))
+    one = lambda sql: int((row(sql) or {}).get("n") or 0)
+    return {"total": sum(by_stage.values()), "stages": by_stage, "fits": fits,
+            "drafts": one("select count(*) as n from jobs where coalesce(gmail_draft,'')<>'' and stage in ('Found','Shortlisted')"),
+            "companies": one("select count(*) as n from companies"), "people": one("select count(*) as n from people"),
+            "emails_sent": one("select count(*) as n from outreach"),
+            "last_scout": setting("last_scout") or "", "last_digest": setting("last_digest") or "",
+            "digest_to": digest_email(), "auto_draft": bool(c.get("auto_draft")) and not drafts_blocked(c)}
 
 @app.get("/api/jobs")
 def jobs():

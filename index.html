@@ -196,6 +196,23 @@
     .badge { padding: 1px 9px; border-radius: 99px; font-size: 12px; font-weight: 600; }
     .badge.ok { background: var(--accent-soft); color: var(--accent); }
     .badge.warn { background: var(--warn-soft); color: var(--danger); }
+    /* ---------- home ---------- */
+    .home-link { color: inherit; text-decoration: none; }
+    .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 4px 0 14px; }
+    .tile { display: block; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--card, Canvas);
+            color: inherit; text-align: left; text-decoration: none; font: inherit; cursor: pointer; min-height: 0; }
+    .tile b { display: block; font-size: 28px; line-height: 1.1; }
+    .tile span { display: block; margin-top: 4px; color: var(--muted); font-size: 13px; }
+    .tile.hot { border-color: var(--accent); background: var(--accent-soft); }
+    .actions-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .actions-grid #home-scout { grid-column: 1 / -1; min-height: 52px; font-size: 17px; }
+    .actions-grid .button { display: flex; align-items: center; justify-content: center; text-align: center; }
+    .back { margin: 0 0 8px; }
+    body.on-home #scout { display: none; }
+    @media (min-width: 720px) {
+      .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .actions-grid { grid-template-columns: repeat(3, 1fr); }
+    }
     .co { padding: 12px 0; border-top: 1px solid var(--line); }
     .co summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; cursor: pointer; }
     .co summary b { font-size: 16px; }
@@ -352,10 +369,7 @@
 <body>
   <header>
     <div class="bar">
-      <h1>Opportunity Scout <small id="ai-line">Find jobs, find who to email, write a personal note</small></h1>
-      <button id="open-sites" class="secondary" type="button" aria-label="Test job sites">Test<span class="wide-only">&nbsp;job</span>&nbsp;sites</button>
-      <button id="digest-now" class="secondary" type="button" title="Email the new India / fresher jobs now"><span class="wide-only">Send&nbsp;digest</span><span class="narrow-only">Digest</span></button>
-      <button id="open-companies" class="secondary" type="button">Companies</button>
+      <h1><a href="#" class="home-link">Opportunity Scout</a> <small id="ai-line">Find jobs, find who to email, write a personal note</small></h1>
       <button id="open-settings" class="secondary" type="button">Settings</button>
       <button id="scout" type="button">Find new jobs</button>
     </div>
@@ -382,8 +396,23 @@
       </ol>
     </section>
 
+    <section id="home" aria-label="Home">
+      <div class="tiles" id="tiles"></div>
+      <div class="actions-grid">
+        <button id="home-scout" type="button">Find new jobs</button>
+        <button id="digest-now" type="button" class="secondary">Send digest now</button>
+        <a class="button secondary" href="https://mail.google.com/mail/u/0/#drafts" target="_blank" rel="noopener noreferrer">Open Gmail drafts ↗</a>
+        <a class="button secondary" href="#jobs">See all jobs</a>
+        <button id="open-companies" class="secondary" type="button">Companies</button>
+        <button id="open-sites" class="secondary" type="button">Test job sites</button>
+      </div>
+      <p class="hint" id="home-line"></p>
+    </section>
+
     <p id="gmail-banner" class="known" hidden>Gmail isn't connected, so emails and the daily digest can't be sent.
       <a class="button secondary small" href="/auth/gmail">Connect Gmail</a></p>
+    <section id="jobs-view" hidden>
+    <p class="back"><a href="#">← Home</a></p>
     <nav id="tabs" class="tabs" role="tablist" aria-label="Job stage"></nav>
     <div class="filters">
       <input id="search" type="search" placeholder="Search by job title, company or city…" aria-label="Search jobs">
@@ -401,6 +430,7 @@
     </section>
 
     <section id="list" aria-live="polite"></section>
+    </section>
   </main>
 
   <!-- One job: details, contact, email -->
@@ -844,6 +874,7 @@
           sources.map((s) => `<option ${s === cur ? "selected" : ""}>${esc(s)}</option>`).join("");
         render();
         renderSetup();
+        if (location.hash !== "#jobs") loadSummary();
       } catch (e) {
         say("Could not load jobs. Is the app running? " + e.message, true);
       }
@@ -899,9 +930,9 @@
 
     // ---------- finding jobs ----------
 
-    async function scout() {
+    async function scout(button) {
       say("Looking for new jobs on all job sites. This takes about half a minute…");
-      await busy($("#scout"), async () => {
+      await busy(button instanceof HTMLElement ? button : $("#scout"), async () => {
         try {
           const r = await api("/api/scout", "POST");
           tab = "Found";
@@ -1041,6 +1072,73 @@
       say(`${done} of ${ids.length} emails written.` + (noContact ? ` ${noContact} still need an email address.` : "") +
           " They're in “To email”. Open each one to read it before sending.", done < ids.length);
     }
+
+    // ---------- home ----------
+
+    function since(stamp) {
+      if (!stamp) return "never";
+      const t = new Date(stamp.replace(" ", "T") + "Z");   // the server keeps UTC times
+      const mins = Math.round((Date.now() - t) / 60000);
+      if (isNaN(mins)) return stamp;
+      if (mins < 2) return "just now";
+      if (mins < 60) return `${mins} min ago`;
+      if (mins < 48 * 60) return `${Math.round(mins / 60)} h ago`;
+      return `${Math.round(mins / 1440)} days ago`;
+    }
+    function nextRun() {
+      // The GitHub Action runs at 03:30 and 12:30 UTC (09:00 and 18:00 India time).
+      const now = new Date(), next = [3.5, 12.5].map((h) => {
+        const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), Math.floor(h), (h % 1) * 60));
+        if (d <= now) d.setUTCDate(d.getUTCDate() + 1);
+        return d;
+      }).sort((a, b) => a - b)[0];
+      return next.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    }
+
+    async function loadSummary() {
+      let s;
+      try { s = await api("/api/summary"); } catch { return; }
+      const st = s.stages || {};
+      const tiles = [
+        { n: s.fits, label: "New India / fresher jobs", go: { tab: "Found", region: "india+", exp: "fresher+" }, hot: s.fits > 0 },
+        { n: st.Found || 0, label: "New jobs (all)", go: { tab: "Found" } },
+        { n: s.drafts, label: "Drafts waiting in Gmail", href: "https://mail.google.com/mail/u/0/#drafts", hot: s.drafts > 0 },
+        { n: st.Shortlisted || 0, label: "To email", go: { tab: "Shortlisted" } },
+        { n: (st.Emailed || 0) + (st.Replied || 0) + (st.Interview || 0), label: `Emailed · ${st.Replied || 0} replied`, go: { tab: "Emailed" } },
+        { n: s.companies, label: `Companies · ${s.people} people`, companies: true },
+      ];
+      $("#tiles").innerHTML = tiles.map((t, i) => t.href
+        ? `<a class="tile${t.hot ? " hot" : ""}" href="${t.href}" target="_blank" rel="noopener noreferrer"><b>${t.n}</b><span>${esc(t.label)} ↗</span></a>`
+        : `<button class="tile${t.hot ? " hot" : ""}" type="button" data-tile="${i}"><b>${t.n}</b><span>${esc(t.label)}</span></button>`).join("");
+      $("#tiles").onclick = (e) => {
+        const b = e.target.closest("[data-tile]"); if (!b) return;
+        const t = tiles[+b.dataset.tile];
+        if (t.companies) openCompanies(); else showJobs(t.go);
+      };
+      $("#home-line").textContent = [
+        `Last search ${since(s.last_scout)}`, `next automatic run at ${nextRun()}`,
+        s.digest_to ? `digest goes to ${s.digest_to} (last sent ${since(s.last_digest)})` : "add your email in Settings to get the digest",
+        s.auto_draft ? "drafts are written for confirmed emails" : "",
+      ].filter(Boolean).join(" · ") + ".";
+    }
+
+    function route() {
+      const onJobs = location.hash === "#jobs";
+      $("#home").hidden = onJobs;
+      $("#jobs-view").hidden = !onJobs;
+      document.body.classList.toggle("on-home", !onJobs);
+      if (!onJobs) loadSummary();
+    }
+    function showJobs(go = {}) {
+      if (go.tab) tab = go.tab;
+      if (location.hash !== "#jobs") location.hash = "#jobs"; else route();
+      render();
+      if ("region" in go) $("#region-filter").value = go.region || "";
+      if ("exp" in go) $("#exp-filter").value = go.exp || "";
+      render();
+      window.scrollTo(0, 0);
+    }
+    window.addEventListener("hashchange", route);
 
     // ---------- company directory ----------
 
@@ -1303,7 +1401,8 @@
 
     // ---------- events ----------
 
-    $("#scout").onclick = scout;
+    $("#scout").onclick = (e) => scout(e.currentTarget);
+    $("#home-scout").onclick = (e) => scout(e.currentTarget);
     $("#open-settings").onclick = () => openSettings();
     $("#save-keys").onclick = saveKeys;
     $("#open-sites").onclick = testSites;
@@ -1413,6 +1512,7 @@
           "under OAuth consent screen → Test users. (Tap this message to close it.)", back !== "connected");
       history.replaceState(null, "", "/");
     }
+    route();
     load();
     loadStatus();
   </script>
