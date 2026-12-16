@@ -97,6 +97,11 @@ and up to three email addresses with where each came from (job post, HR inbox, o
 3. Copy the address (`https://hooks.slack.com/services/...`) and paste it in the app under
    **Settings → Keys and connections → Slack webhook address**. Click **Send to Slack now** to test.
 
+Cities: each job in India shows its city (about 70 cities are known, with other spellings such as
+Bangalore/Bengaluru and Gurgaon/Gurugram). Filter by city on the main page, and under Settings list the
+cities you want in Slack ("Slack digest: only office jobs in these cities"). Remote jobs open to India are
+always sent, since they can be done from any city.
+
 How India is decided: the job's location names India or an Indian city or state → *India*. Remote and
 open worldwide or APAC, or the post says it hires in India or works IST hours → *Remote, open to India*.
 Plain "Remote" with nothing more → *Remote, region not said* (not sent to Slack). Anything else →

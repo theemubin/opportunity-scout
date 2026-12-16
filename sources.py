@@ -28,7 +28,7 @@ def _job(id, title, company, url, source, description="", location="", website="
             "location": re.sub(r"(,\s*)+", ", ", (location or "")).strip(" ,"), "website": website or "",
             "salary": _text(salary), "posted": day(posted), "job_type": _text(job_type).replace("_", " "),
             "level": _text(level), "category": _text(category),
-            "region": region(location, clean(description)),
+            "region": region(location, clean(description)), "city": india_city(location),
             **experience(title, description, _text(level))}
 
 # ---------- India or not ----------
@@ -39,14 +39,45 @@ REMOTE_UNKNOWN = "Remote, region not said"
 ABROAD = "Outside India"
 INDIA_FIT = (INDIA, OPEN_TO_INDIA)
 
-_INDIA_PLACES = re.compile(
-    r"\b(india|indian|bharat|bengaluru|bangalore|mumbai|bombay|pune|hyderabad|secunderabad|chennai|madras|"
-    r"delhi|new delhi|ncr|gurgaon|gurugram|noida|greater noida|faridabad|ghaziabad|kolkata|calcutta|"
-    r"ahmedabad|gandhinagar|surat|vadodara|jaipur|indore|bhopal|nagpur|nashik|lucknow|kanpur|chandigarh|mohali|"
-    r"kochi|cochin|trivandrum|thiruvananthapuram|coimbatore|madurai|mysuru|mysore|mangalore|mangaluru|"
-    r"visakhapatnam|vizag|vijayawada|bhubaneswar|patna|ranchi|raipur|dehradun|goa|guwahati|"
-    r"karnataka|maharashtra|telangana|tamil nadu|kerala|gujarat|rajasthan|uttar pradesh|west bengal|"
-    r"haryana|punjab|madhya pradesh|andhra pradesh|odisha)\b", re.I)
+# Each city's usual name, then other spellings. The first name is the one shown and filtered on.
+CITIES = [
+    ("Bengaluru", "bangalore", "bengaluru", "blr"), ("Mumbai", "mumbai", "bombay", "navi mumbai", "thane"),
+    ("Pune", "pune", "pimpri", "chinchwad", "hinjewadi"), ("Hyderabad", "hyderabad", "secunderabad", "hitec city"),
+    ("Chennai", "chennai", "madras"), ("Delhi", "delhi", "new delhi", "delhi ncr", "ncr"),
+    ("Gurugram", "gurugram", "gurgaon"), ("Noida", "noida", "greater noida"), ("Faridabad", "faridabad"),
+    ("Ghaziabad", "ghaziabad"), ("Kolkata", "kolkata", "calcutta"), ("Ahmedabad", "ahmedabad"),
+    ("Gandhinagar", "gandhinagar", "gift city"), ("Surat", "surat"), ("Vadodara", "vadodara", "baroda"),
+    ("Rajkot", "rajkot"), ("Jaipur", "jaipur"), ("Jodhpur", "jodhpur"), ("Udaipur", "udaipur"),
+    ("Indore", "indore"), ("Bhopal", "bhopal"), ("Nagpur", "nagpur"), ("Nashik", "nashik"),
+    ("Aurangabad", "aurangabad", "chhatrapati sambhajinagar"), ("Kolhapur", "kolhapur"),
+    ("Lucknow", "lucknow"), ("Kanpur", "kanpur"), ("Varanasi", "varanasi"), ("Prayagraj", "prayagraj", "allahabad"),
+    ("Agra", "agra"), ("Dehradun", "dehradun"), ("Chandigarh", "chandigarh"), ("Mohali", "mohali"),
+    ("Panchkula", "panchkula"), ("Ludhiana", "ludhiana"), ("Amritsar", "amritsar"), ("Jalandhar", "jalandhar"),
+    ("Kochi", "kochi", "cochin", "ernakulam", "kakkanad"), ("Thiruvananthapuram", "thiruvananthapuram", "trivandrum", "technopark"),
+    ("Kozhikode", "kozhikode", "calicut"), ("Thrissur", "thrissur"), ("Coimbatore", "coimbatore"),
+    ("Madurai", "madurai"), ("Tiruchirappalli", "tiruchirappalli", "trichy"),
+    ("Mysuru", "mysuru", "mysore"), ("Mangaluru", "mangaluru", "mangalore"), ("Hubballi", "hubballi", "hubli", "dharwad"),
+    ("Belagavi", "belagavi", "belgaum"), ("Visakhapatnam", "visakhapatnam", "vizag"), ("Vijayawada", "vijayawada"),
+    ("Guntur", "guntur"), ("Tirupati", "tirupati"), ("Warangal", "warangal"), ("Bhubaneswar", "bhubaneswar"),
+    ("Cuttack", "cuttack"), ("Patna", "patna"), ("Ranchi", "ranchi"), ("Jamshedpur", "jamshedpur"),
+    ("Raipur", "raipur"), ("Bhilai", "bhilai"), ("Guwahati", "guwahati"), ("Shillong", "shillong"),
+    ("Goa", "goa", "panaji", "margao"), ("Jammu", "jammu"), ("Srinagar", "srinagar"), ("Puducherry", "puducherry", "pondicherry"),
+    ("Dharamshala", "dharamshala", "dharamsala"), ("Shimla", "shimla"), ("Siliguri", "siliguri"), ("Durgapur", "durgapur"),
+]
+_STATES = ("karnataka", "maharashtra", "telangana", "tamil nadu", "kerala", "gujarat", "rajasthan", "uttar pradesh",
+           "west bengal", "haryana", "punjab", "madhya pradesh", "andhra pradesh", "odisha", "bihar", "jharkhand",
+           "chhattisgarh", "assam", "uttarakhand", "himachal pradesh")
+_CITY_OF = {alias: name for name, *aliases in CITIES for alias in aliases}
+_CITY_RX = re.compile(r"\b(" + "|".join(sorted(map(re.escape, _CITY_OF), key=len, reverse=True)) + r")\b", re.I)
+_INDIA_PLACES = re.compile(r"\b(india|indian|bharat|" + "|".join(_STATES) + r")\b|" + _CITY_RX.pattern, re.I)
+
+def india_city(location):
+    """The Indian city a job is in ("Bengaluru"), from its location; '' when none is named.
+    Several cities ("Pune / Bengaluru") come back joined: "Pune, Bengaluru"."""
+    found = [_CITY_OF[m.group(1).lower()] for m in _CITY_RX.finditer(location or "")]
+    # "Delhi NCR, Gurugram" shows as Delhi and Gurugram, once each.
+    return ", ".join(dict.fromkeys(found))
+
 _OPEN_WORLD = re.compile(r"\b(anywhere|worldwide|world ?wide|global(ly)?|international|apac|asia|"
                          r"asia[- ]pacific|south asia|emea and apac|all countries|any country|any timezone)\b", re.I)
 _REMOTE = re.compile(r"\bremote|work from home|wfh|distributed\b", re.I)

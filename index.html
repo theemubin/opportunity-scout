@@ -129,7 +129,7 @@
 
     /* ---------- filters: search on top, two selects side by side ---------- */
     .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
-    .filters #search, .filters #source-filter { grid-column: 1 / -1; }
+    .filters #search { grid-column: 1 / -1; }
     .filters select { min-width: 0; padding-right: 6px; font-size: 14px; }
 
     /* ---------- selection bar: replaces the bottom button while jobs are picked ---------- */
@@ -276,6 +276,7 @@
       .filters #search { flex: 1; }
       .filters select { width: 200px; font-size: 15px; }
       .filters #exp-filter, .filters #region-filter { width: 230px; }
+      .filters #city-filter { width: 170px; }
 
       .bulk {
         position: static; display: flex; flex-wrap: wrap; margin-bottom: 14px; padding: 10px 14px;
@@ -357,6 +358,7 @@
       <input id="search" type="search" placeholder="Search by job title, company or city…" aria-label="Search jobs">
       <select id="region-filter" aria-label="Filter by India or not"></select>
       <select id="exp-filter" aria-label="Filter by experience asked for"></select>
+      <select id="city-filter" aria-label="Filter by city in India"></select>
       <select id="source-filter" aria-label="Filter by job site"><option value="">All job sites</option></select>
     </div>
 
@@ -493,6 +495,9 @@
       <label for="digest-exp">Slack digest: jobs asking for at most … years of experience</label>
       <input id="digest-exp" type="number" min="0" max="30" class="narrow">
       <p class="hint">After each scheduled search, new jobs in India or open to India are posted to Slack, with who to email. 1 means freshers. Jobs that don't say how much experience are included. Add the Slack webhook address under Keys and connections.</p>
+      <label for="digest-cities">Slack digest: only office jobs in these cities (one per line)</label>
+      <textarea id="digest-cities" placeholder="Leave empty for all of India, e.g.&#10;Pune&#10;Bengaluru"></textarea>
+      <p class="hint">Remote jobs open to India are always sent, since you can do them from any city. Bangalore or Bengaluru both work.</p>
       <div class="dlg-foot" style="justify-content:flex-start">
         <button id="slack-now" class="secondary" type="button">Send to Slack now</button>
       </div>
@@ -643,7 +648,9 @@
       const src = $("#source-filter").value;
       const exp = $("#exp-filter").value;
       const reg = $("#region-filter").value;
+      const city = $("#city-filter").value;
       return jobs.filter((j) => j.stage === tab && (!src || j.source === src) && expMatch(j, exp) && regionMatch(j, reg) &&
+        (!city || (j.city || "").split(", ").includes(city)) &&
         (!q || [j.title, j.company, j.location, j.salary, j.job_type, j.level].some((v) => String(v || "").toLowerCase().includes(q))));
     }
 
@@ -654,6 +661,12 @@
         const n = v ? inTab.filter((j) => regionMatch(j, v)).length : inTab.length;
         return `<option value="${v}" ${v === curReg ? "selected" : ""}>${label} (${n})</option>`;
       }).join("");
+      const curCity = $("#city-filter").value;
+      const count = {};
+      for (const j of inTab) for (const c of (j.city || "").split(", ").filter(Boolean)) count[c] = (count[c] || 0) + 1;
+      $("#city-filter").innerHTML = `<option value="">All cities</option>` +
+        Object.entries(count).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([c, n]) =>
+          `<option value="${esc(c)}" ${c === curCity ? "selected" : ""}>${esc(c)} (${n})</option>`).join("");
       const curExp = $("#exp-filter").value;
       $("#exp-filter").innerHTML = EXP.map(([v, label]) => {
         const n = v ? inTab.filter((j) => expMatch(j, v)).length : inTab.length;
@@ -693,6 +706,7 @@
     function facts(j) {
       const items = [
         ["Location", j.location],
+        ["City", j.city, "pay"],
         ["India", j.region, ["India", "Remote, open to India"].includes(j.region) ? "pay" : ""],
         ["Salary", j.salary, "pay"],
         ["Experience", j.experience || "Not mentioned", j.exp_min === "0" ? "pay" : ""],
@@ -738,7 +752,7 @@
         const j = await api(`/api/jobs/${encodeURIComponent(box.dataset.id)}`);
         const url = safeURL(j.url);
         const rows = [
-          ["Role", j.title], ["Company", j.company], ["Location", j.location], ["India", j.region],
+          ["Role", j.title], ["Company", j.company], ["Location", j.location], ["City", j.city], ["India", j.region],
           ["Salary", j.salary || "Not given"],
           ["Experience", j.experience || "Not mentioned in the post"],
           ["Posted", j.posted ? `${j.posted} (${ago(j.posted)})` : "Not given"], ["Job type", j.job_type],
@@ -1042,6 +1056,7 @@
         $("#max-age").value = c.max_age_days ?? 30;
         $("#max-exp").value = c.max_experience ?? "";
         $("#digest-exp").value = c.digest_max_experience ?? 1;
+        $("#digest-cities").value = (c.digest_cities || []).join("\n");
         $("#settings-dlg").showModal();
       } catch (e) { say(e.message, true); }
     }
@@ -1061,6 +1076,7 @@
           default_mode: $("#default-mode").value,
           max_age_days: Math.max(0, Math.min(365, parseInt($("#max-age").value, 10) || 0)),
           max_experience: $("#max-exp").value.trim() === "" ? null : Math.max(0, Math.min(30, parseInt($("#max-exp").value, 10) || 0)),
+          digest_cities: list($("#digest-cities").value),
           digest_max_experience: Math.max(0, Math.min(30, parseInt($("#digest-exp").value, 10) || 0))
         });
         $("#settings-dlg").close();
@@ -1090,6 +1106,7 @@
     $("#source-filter").onchange = render;
     $("#exp-filter").onchange = render;
     $("#region-filter").onchange = render;
+    $("#city-filter").onchange = render;
     $("#slack-now").onclick = (e) => busy(e.currentTarget, async () => {
       try {
         const r = await api("/api/slack/digest", "POST");

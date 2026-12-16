@@ -31,9 +31,17 @@ def snapshot(description, limit=260):
         out = (out + " " + sentence).strip()
     return out or text[:limit].rsplit(" ", 1)[0] + "…"
 
-def fits(j, max_experience):
-    """In India or open to India, and asks for at most `max_experience` years (or doesn't say)."""
-    if j.get("region") not in sources.INDIA_FIT: return False
+def in_cities(j, cities):
+    """With a city list, an office job in India must be in one of them. Remote jobs open to India still count:
+    you can work them from any city."""
+    if not cities or j.get("region") != sources.INDIA: return True
+    want = {sources.india_city(c) or c.strip().title() for c in cities}
+    return any(c in want for c in (j.get("city") or "").split(", ") if c)
+
+def fits(j, max_experience, cities=()):
+    """In India or open to India (and in `cities`, if given), and asks for at most `max_experience` years
+    (or doesn't say)."""
+    if j.get("region") not in sources.INDIA_FIT or not in_cities(j, cities): return False
     e = j.get("exp_min") or ""
     return e == "" or int(e) <= max_experience
 
@@ -52,7 +60,9 @@ def _esc(s):
 def job_text(j):
     head = f"*<{j['url']}|{_esc(j['title'])}>* at *{_esc(j['company'])}*" if j.get("url") else \
         f"*{_esc(j['title'])}* at *{_esc(j['company'])}*"
-    facts = [f"📍 {_esc(j.get('location') or j.get('region'))}" + (" (open to India)" if j.get("region") == sources.OPEN_TO_INDIA else ""),
+    place = f"*{_esc(j['city'])}*" if j.get("city") else _esc(j.get("location") or j.get("region"))
+    if j.get("region") == sources.OPEN_TO_INDIA: place = f"Remote, open to India ({_esc(j.get('location') or 'anywhere')})"
+    facts = [f"📍 {place}",
              f"🎓 {_esc(j.get('experience') or 'Experience not said')}"]
     if j.get("salary"): facts.append(f"💰 {_esc(j['salary'])}")
     if j.get("posted"): facts.append(f"🗓 {j['posted']}")

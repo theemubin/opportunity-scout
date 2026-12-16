@@ -61,6 +61,7 @@ DEFAULT_CFG = {
     "max_experience": None,  # skip posts asking for more years than this (None = keep all)
     "digest_max_experience": 1,  # Slack digest: jobs asking for at most this many years (or not saying)
     "digest_size": 15,           # Slack digest: most jobs in one message
+    "digest_cities": [],         # Slack digest: only office jobs in these cities (empty = all of India)
     "profile": ("I'm [Your name], [your role] at NavGurukul Foundation, a non-profit that trains young people "
                 "from underserved communities as software engineers through a free, residential programme. "
                 "Our students build real projects in [React / Node / Python].\n"
@@ -72,7 +73,7 @@ DEFAULT_CFG = {
     "style_sample": "",
     "attachments": {"placement": [], "collaboration": []},
 }
-LIST_KEYS = ("roles", "locations", "boards", "greenhouse", "lever")
+LIST_KEYS = ("roles", "locations", "boards", "greenhouse", "lever", "digest_cities")
 TEXT_KEYS = ("profile", "pitch_placement", "pitch_collaboration", "style_sample")
 
 # ---------- storage ----------
@@ -122,12 +123,15 @@ def migrate():
             have = {r["name"] for r in c.execute("pragma table_info(jobs)").fetchall()}
         for col in ("location", "domain", "website", "contacts", "contact_name", "mode", "note",
                     "salary", "posted", "job_type", "level", "category", "exp_min", "experience",
-                    "region", "notified"):
+                    "region", "notified", "city"):
             if col not in have: c.execute(f"alter table jobs add column {col} text default ''")
         if "region" not in have:  # work out India / not India for jobs saved before this existed
             for r in c.execute("select id,location,description from jobs").fetchall():
                 c.execute("update jobs set region=? where id=?",
                           (sources.region(r["location"], r["description"]), r["id"]))
+        if "city" not in have:
+            for r in c.execute("select id,location from jobs").fetchall():
+                c.execute("update jobs set city=? where id=?", (sources.india_city(r["location"]), r["id"]))
         if "experience" not in have:  # read the experience asked for in jobs saved before this existed
             for r in c.execute("select id,title,description,level from jobs").fetchall():
                 e = sources.experience(r["title"], r["description"], r["level"])
@@ -251,12 +255,13 @@ def scout():
                                (j["id"], j["company"], j["title"])).fetchone()
             if dup: continue
             conn.execute("""insert into jobs(id,title,company,url,source,description,location,website,mode,
-                                             salary,posted,job_type,level,category,exp_min,experience,region)
-                            values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                             salary,posted,job_type,level,category,exp_min,experience,region,city)
+                            values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                          (j["id"], j["title"], j["company"], j["url"], j["source"], j["description"],
                           j["location"], j["website"], c["default_mode"], j.get("salary", ""), j.get("posted", ""),
                           j.get("job_type", ""), j.get("level", ""), j.get("category", ""),
-                          j.get("exp_min", ""), j.get("experience", ""), j.get("region", "")))
+                          j.get("exp_min", ""), j.get("experience", ""), j.get("region", ""),
+                          j.get("city", "")))
             added += 1
     return {"added": added, "by_source": report}
 
@@ -268,9 +273,9 @@ def send_digest(added=0, app_url=""):
     hook = os.getenv("SLACK_WEBHOOK_URL", "").strip()
     if not hook: return {"sent": 0, "skipped": "SLACK_WEBHOOK_URL is not set"}
     c = cfg()
-    waiting = rows("""select id,title,company,url,description,location,region,salary,posted,experience,exp_min,
+    waiting = rows("""select id,title,company,url,description,location,region,city,salary,posted,experience,exp_min,
                       domain,contacts from jobs where coalesce(notified,'')='' and stage not in ('Closed')""")
-    fit = [dict(r) for r in waiting if digest.fits(r, c["digest_max_experience"])]
+    fit = [dict(r) for r in waiting if digest.fits(r, c["digest_max_experience"], c["digest_cities"])]
     picked = digest.pick(fit, c["digest_max_experience"], c["digest_size"])
 
     def with_contacts(j):
@@ -613,7 +618,7 @@ def status():
 def jobs():
     found = rows("""select id,title,company,url,source,stage,contact,contact_name,draft,location,
                     domain,contacts,mode,note,salary,posted,job_type,level,category,exp_min,experience,region,
-                    notified from jobs
+                    city,notified from jobs
                     order by coalesce(nullif(posted,''), substr(cast(created as text),1,10)) desc, created desc""")
     out = []
     for r in found:
@@ -622,7 +627,7 @@ def jobs():
 
 @app.get("/api/jobs/export.csv")
 def export_jobs():
-    cols = ("id", "title", "company", "location", "region", "salary", "experience", "posted", "job_type", "level", "category",
+    cols = ("id", "title", "company", "location", "city", "region", "salary", "experience", "posted", "job_type", "level", "category",
             "url", "source", "stage", "domain", "contact", "contact_name", "mode", "draft", "created")
     found = rows(f"select {','.join(cols)} from jobs order by created desc")
     output = io.StringIO(newline="")

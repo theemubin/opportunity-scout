@@ -495,3 +495,21 @@ def test_cron_still_works_when_slack_fails(api, monkeypatch):
     monkeypatch.setattr(digest, "post", boom)
     r = client.post("/api/cron/scout", headers={"Authorization": "Bearer s"}).json()
     assert r["slack"]["sent"] == 0 and "no_service" in r["slack"]["error"]
+
+@pytest.mark.parametrize("loc,city", [
+    ("Bangalore, Karnataka, India", "Bengaluru"), ("Gurgaon", "Gurugram"), ("Pune / Bengaluru", "Pune, Bengaluru"),
+    ("Delhi NCR, New Delhi", "Delhi"), ("Hinjewadi, Pune", "Pune"), ("Remote (worldwide)", ""),
+    ("India", ""), ("Salem, Oregon", ""), ("Indiana, US", ""),
+])
+def test_india_city(loc, city):
+    assert sources.india_city(loc) == city
+
+def test_digest_city_list():
+    import digest
+    pune = {"region": "India", "city": "Pune", "exp_min": "0"}
+    blr = {"region": "India", "city": "Bengaluru", "exp_min": "0"}
+    remote = {"region": "Remote, open to India", "city": "", "exp_min": "0"}
+    india = {"region": "India", "city": "", "exp_min": "0"}
+    assert [digest.fits(j, 1, ["bangalore"]) for j in (pune, blr, remote, india)] == [False, True, True, False]
+    assert all(digest.fits(j, 1, []) for j in (pune, blr, remote, india))
+    assert "*Pune*" in digest.job_text({**pune, "title": "Dev", "company": "A", "location": "Pune, MH"})
