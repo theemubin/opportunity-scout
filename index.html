@@ -129,7 +129,7 @@
 
     /* ---------- filters: search on top, two selects side by side ---------- */
     .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
-    .filters #search { grid-column: 1 / -1; }
+    .filters #search, .filters #source-filter { grid-column: 1 / -1; }
     .filters select { min-width: 0; padding-right: 6px; font-size: 14px; }
 
     /* ---------- selection bar: replaces the bottom button while jobs are picked ---------- */
@@ -275,7 +275,7 @@
       .filters { display: flex; gap: 10px; margin-bottom: 14px; }
       .filters #search { flex: 1; }
       .filters select { width: 200px; font-size: 15px; }
-      .filters #exp-filter { width: 250px; }
+      .filters #exp-filter, .filters #region-filter { width: 230px; }
 
       .bulk {
         position: static; display: flex; flex-wrap: wrap; margin-bottom: 14px; padding: 10px 14px;
@@ -355,6 +355,7 @@
     <nav id="tabs" class="tabs" role="tablist" aria-label="Job stage"></nav>
     <div class="filters">
       <input id="search" type="search" placeholder="Search by job title, company or city…" aria-label="Search jobs">
+      <select id="region-filter" aria-label="Filter by India or not"></select>
       <select id="exp-filter" aria-label="Filter by experience asked for"></select>
       <select id="source-filter" aria-label="Filter by job site"><option value="">All job sites</option></select>
     </div>
@@ -489,6 +490,13 @@
       <input id="max-exp" type="number" min="0" max="30" class="narrow" placeholder="Keep all">
       <p class="hint">For referring students, 1 or 2 works well. Leave empty to keep every job. Jobs that don't say are always kept.</p>
 
+      <label for="digest-exp">Slack digest: jobs asking for at most … years of experience</label>
+      <input id="digest-exp" type="number" min="0" max="30" class="narrow">
+      <p class="hint">After each scheduled search, new jobs in India or open to India are posted to Slack, with who to email. 1 means freshers. Jobs that don't say how much experience are included. Add the Slack webhook address under Keys and connections.</p>
+      <div class="dlg-foot" style="justify-content:flex-start">
+        <button id="slack-now" class="secondary" type="button">Send to Slack now</button>
+      </div>
+
       <details id="keys-box">
         <summary>Keys and connections</summary>
         <p class="hint">Paste a key and click Save keys. It works straight away. <span id="keys-where">It's stored only on this computer, in the app's .env file.</span> Saved keys are never shown in full. To remove one, clear the box and tick “Remove”.</p>
@@ -615,16 +623,37 @@
       return expGroup(j) === want;
     }
 
+    // Worked out by the server from the job's location (and the post, for remote jobs).
+    const REGION = [
+      ["", "Anywhere"],
+      ["india+", "India or open to India"],
+      ["India", "In India"],
+      ["Remote, open to India", "Remote, open to India"],
+      ["Remote, region not said", "Remote, region not said"],
+      ["Outside India", "Outside India"],
+    ];
+    function regionMatch(j, want) {
+      if (!want) return true;
+      if (want === "india+") return ["India", "Remote, open to India"].includes(j.region);
+      return j.region === want;
+    }
+
     function shown() {
       const q = $("#search").value.trim().toLowerCase();
       const src = $("#source-filter").value;
       const exp = $("#exp-filter").value;
-      return jobs.filter((j) => j.stage === tab && (!src || j.source === src) && expMatch(j, exp) &&
+      const reg = $("#region-filter").value;
+      return jobs.filter((j) => j.stage === tab && (!src || j.source === src) && expMatch(j, exp) && regionMatch(j, reg) &&
         (!q || [j.title, j.company, j.location, j.salary, j.job_type, j.level].some((v) => String(v || "").toLowerCase().includes(q))));
     }
 
     function render() {
       const inTab = jobs.filter((j) => j.stage === tab);
+      const curReg = $("#region-filter").value;
+      $("#region-filter").innerHTML = REGION.map(([v, label]) => {
+        const n = v ? inTab.filter((j) => regionMatch(j, v)).length : inTab.length;
+        return `<option value="${v}" ${v === curReg ? "selected" : ""}>${label} (${n})</option>`;
+      }).join("");
       const curExp = $("#exp-filter").value;
       $("#exp-filter").innerHTML = EXP.map(([v, label]) => {
         const n = v ? inTab.filter((j) => expMatch(j, v)).length : inTab.length;
@@ -664,6 +693,7 @@
     function facts(j) {
       const items = [
         ["Location", j.location],
+        ["India", j.region, ["India", "Remote, open to India"].includes(j.region) ? "pay" : ""],
         ["Salary", j.salary, "pay"],
         ["Experience", j.experience || "Not mentioned", j.exp_min === "0" ? "pay" : ""],
         ["Posted", ago(j.posted)],
@@ -708,7 +738,8 @@
         const j = await api(`/api/jobs/${encodeURIComponent(box.dataset.id)}`);
         const url = safeURL(j.url);
         const rows = [
-          ["Role", j.title], ["Company", j.company], ["Location", j.location], ["Salary", j.salary || "Not given"],
+          ["Role", j.title], ["Company", j.company], ["Location", j.location], ["India", j.region],
+          ["Salary", j.salary || "Not given"],
           ["Experience", j.experience || "Not mentioned in the post"],
           ["Posted", j.posted ? `${j.posted} (${ago(j.posted)})` : "Not given"], ["Job type", j.job_type],
           ["Level", j.level], ["Category", j.category], ["Job site", j.source], ["Company website", j.domain || j.website],
@@ -1010,6 +1041,7 @@
         $("#default-mode").value = c.default_mode;
         $("#max-age").value = c.max_age_days ?? 30;
         $("#max-exp").value = c.max_experience ?? "";
+        $("#digest-exp").value = c.digest_max_experience ?? 1;
         $("#settings-dlg").showModal();
       } catch (e) { say(e.message, true); }
     }
@@ -1028,7 +1060,8 @@
           attachments: { placement: lines($("#attach-placement").value), collaboration: lines($("#attach-collaboration").value) },
           default_mode: $("#default-mode").value,
           max_age_days: Math.max(0, Math.min(365, parseInt($("#max-age").value, 10) || 0)),
-          max_experience: $("#max-exp").value.trim() === "" ? null : Math.max(0, Math.min(30, parseInt($("#max-exp").value, 10) || 0))
+          max_experience: $("#max-exp").value.trim() === "" ? null : Math.max(0, Math.min(30, parseInt($("#max-exp").value, 10) || 0)),
+          digest_max_experience: Math.max(0, Math.min(30, parseInt($("#digest-exp").value, 10) || 0))
         });
         $("#settings-dlg").close();
         say("Settings saved.");
@@ -1056,6 +1089,15 @@
     $("#search").oninput = render;
     $("#source-filter").onchange = render;
     $("#exp-filter").onchange = render;
+    $("#region-filter").onchange = render;
+    $("#slack-now").onclick = (e) => busy(e.currentTarget, async () => {
+      try {
+        const r = await api("/api/slack/digest", "POST");
+        say(r.sent ? `Sent ${r.sent} jobs to Slack.${r.waiting ? ` ${r.waiting} more go next time.` : ""}`
+                   : "Nothing new for Slack: every India / fresher job has already been sent. Slack got a short note.");
+        await load();
+      } catch (err) { say(err.message, true); }
+    });
     $("#list").onclick = async (e) => {
       const b = e.target.closest("[data-act]");
       if (!b) return;

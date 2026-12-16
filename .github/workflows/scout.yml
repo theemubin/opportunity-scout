@@ -1,4 +1,4 @@
-# Finds new jobs on a schedule. Render's free plan sleeps when nobody uses it, so the app can't
+# Finds new jobs on a schedule, then posts the new India / fresher ones to Slack (if SLACK_WEBHOOK_URL is set). Render's free plan sleeps when nobody uses it, so the app can't
 # run its own timer there; this wakes it up and asks it to search.
 # Needs two repository secrets (GitHub > Settings > Secrets and variables > Actions):
 #   SCOUT_URL    e.g. https://opportunity-scout.onrender.com
@@ -7,13 +7,13 @@ name: Find new jobs
 
 on:
   schedule:
-    - cron: "30 1,7,13,19 * * *"   # every 6 hours (07:00, 13:00, 19:00, 01:00 India time)
+    - cron: "30 3,12 * * *"        # twice a day: 09:00 and 18:00 India time
   workflow_dispatch:               # lets you run it by hand from the Actions tab
 
 jobs:
   scout:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Wake the app and find new jobs
         env:
@@ -28,5 +28,6 @@ jobs:
             curl -fsS --max-time 90 "$SCOUT_URL/healthz" && break
             echo "Waiting for the app to wake up ($i)..."; sleep 20
           done
-          curl -fsS --max-time 300 -X POST "$SCOUT_URL/api/cron/scout" \
+          # Looking up emails for the Slack digest adds a minute or two.
+          curl -fsS --max-time 600 -X POST "$SCOUT_URL/api/cron/scout" \
             -H "Authorization: Bearer $CRON_SECRET"

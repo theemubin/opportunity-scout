@@ -428,3 +428,70 @@ def test_gmail_web_sign_in(api, monkeypatch):
     assert ok.headers["location"] == "/?gmail=connected"
     assert json.loads(app.load_token())["refresh_token"] == "rt"
     assert client.get("/api/status").json()["gmail"] is True
+
+# ---------- India and the Slack digest ----------
+
+@pytest.mark.parametrize("loc,desc,want", [
+    ("Bengaluru, Karnataka", "", "India"), ("India, United States", "", "India"), ("Gurugram", "", "India"),
+    ("Remote (worldwide)", "", "Remote, open to India"), ("APAC", "", "Remote, open to India"),
+    ("Remote", "We're hiring engineers based in India.", "Remote, open to India"),
+    ("Remote", "Work in IST hours.", "Remote, open to India"),
+    ("Remote", "", "Remote, region not said"), ("", "", "Remote, region not said"),
+    ("Remote - US only", "", "Outside India"), ("Berlin, Germany", "", "Outside India"),
+    ("Remote, Germany", "", "Outside India"), ("Indiana, US", "", "Outside India"),
+])
+def test_region(loc, desc, want):
+    assert sources.region(loc, desc) == want
+
+def test_digest_picks_india_freshers_and_formats():
+    import digest
+    jobs = [
+        {"id": "1", "title": "React Dev", "company": "A", "region": "India", "exp_min": "0", "posted": "2026-12-01"},
+        {"id": "2", "title": "Node Dev", "company": "B", "region": "Remote, open to India", "exp_min": "", "posted": "2026-12-10"},
+        {"id": "3", "title": "Senior Dev", "company": "C", "region": "India", "exp_min": "5", "posted": "2026-12-10"},
+        {"id": "4", "title": "React Dev", "company": "D", "region": "Outside India", "exp_min": "0", "posted": "2026-12-10"},
+        {"id": "5", "title": "Python Dev", "company": "E", "region": "India", "exp_min": "", "posted": "2026-12-15"},
+    ]
+    assert [j["id"] for j in digest.pick(jobs, 1)] == ["1", "5", "2"]
+    j = {**jobs[0], "url": "https://jobs.example/1", "location": "Pune, India", "domain": "a.com",
+         "experience": "Fresher (0–1 yrs)", "description": "Build React <apps> with TypeScript. We ship daily. More text.",
+         "contacts": [{"email": "careers@a.com", "kind": "guess"}]}
+    text = digest.job_text(j)
+    assert "<https://jobs.example/1|React Dev>" in text and "careers@a.com (guess, not confirmed)" in text
+    assert "&lt;apps&gt;" in text and "React, TypeScript" in text and "<https://a.com|a.com>" in text
+    msg = digest.message([j], added=4, total_new=3)
+    assert msg["blocks"][0]["text"]["text"] == "1 new India / fresher job" and len(msg["blocks"]) == 4
+    assert "no new India" in digest.message([], 0, 0)["text"]
+
+def test_cron_sends_slack_digest_once(api, monkeypatch):
+    app, client = api
+    import digest
+    monkeypatch.setenv("APP_PASSWORD", "pw"); monkeypatch.setenv("CRON_SECRET", "s")
+    monkeypatch.setenv("SLACK_WEBHOOK_URL", "https://hooks.slack.test/x")
+    def fake_source(get, roles, locations):
+        yield sources._job("f-1", "React Developer", "Zeta", "https://z/1", "F", "Freshers welcome.", "Pune, India")
+        yield sources._job("f-2", "React Developer II", "Omega", "https://o/1", "F", "5+ years of experience", "India")
+        yield sources._job("f-3", "React Engineer", "Kappa", "https://k/1", "F", "", "Remote - US only")
+    monkeypatch.setattr(sources, "AGGREGATORS", {"f": fake_source})
+    with app.db() as c: c.execute("update jobs set stage='Closed'")
+    looked = []
+    monkeypatch.setattr(app, "lookup_contacts", lambda jid: looked.append(jid) or
+                        {"domain": "zeta.in", "contacts": [{"email": "hr@zeta.in", "kind": "hr mailbox"}]})
+    posts = []
+    monkeypatch.setattr(digest, "post", lambda hook, payload, client=None: posts.append(payload))
+    client.post("/api/config", json={"roles": ["react"], "locations": ["India", "Remote"]})
+    r = client.post("/api/cron/scout", headers={"Authorization": "Bearer s"}).json()
+    assert r["added"] == 2 and r["slack"] == {"sent": 1, "waiting": 0}
+    assert looked == ["f-1"] and "hr@zeta.in" in json.dumps(posts[0])
+    r = client.post("/api/cron/scout", headers={"Authorization": "Bearer s"}).json()
+    assert r["slack"]["sent"] == 0 and "no new India" in posts[1]["text"]
+
+def test_cron_still_works_when_slack_fails(api, monkeypatch):
+    app, client = api
+    import digest
+    monkeypatch.setenv("CRON_SECRET", "s"); monkeypatch.setenv("SLACK_WEBHOOK_URL", "https://hooks.slack.test/x")
+    monkeypatch.setattr(app, "scout", lambda: {"added": 0, "by_source": {}})
+    def boom(*a, **k): raise RuntimeError("Slack said 404: no_service")
+    monkeypatch.setattr(digest, "post", boom)
+    r = client.post("/api/cron/scout", headers={"Authorization": "Bearer s"}).json()
+    assert r["slack"]["sent"] == 0 and "no_service" in r["slack"]["error"]

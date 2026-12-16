@@ -78,13 +78,32 @@ DATABASE_URL='postgresql://...' python copy_to_online.py
 
 ### 3. Find new jobs on a schedule (GitHub Actions)
 The free plan sleeps after 15 minutes without visitors, so the app can't run its own timer.
-`.github/workflows/scout.yml` wakes it every 6 hours and asks it to search. In GitHub, open
+`.github/workflows/scout.yml` wakes it twice a day (09:00 and 18:00 India time) and asks it to search. In GitHub, open
 **Settings → Secrets and variables → Actions** and add two repository secrets:
 - `SCOUT_URL`: the Render address, e.g. `https://opportunity-scout.onrender.com`
 - `CRON_SECRET`: copy the value Render made for `CRON_SECRET` (Render → your service → Environment).
 
 Run it once by hand from the **Actions** tab to check. GitHub stops scheduled runs in a repo with no
 activity for 60 days; push anything to restart them.
+
+### Daily Slack digest
+After each scheduled search, the app posts the new jobs that are **in India or open to India** and
+**fit freshers** to a Slack channel. Each job shows the role and company, location, experience, salary,
+a two-line snapshot and key skills from the post, the company website, the full job description link,
+and up to three email addresses with where each came from (job post, HR inbox, or a guess).
+
+1. In Slack, go to https://api.slack.com/apps → **Create New App** → From scratch, pick your workspace.
+2. **Incoming Webhooks** → turn on → **Add New Webhook to Workspace** → pick the channel.
+3. Copy the address (`https://hooks.slack.com/services/...`) and paste it in the app under
+   **Settings → Keys and connections → Slack webhook address**. Click **Send to Slack now** to test.
+
+How India is decided: the job's location names India or an Indian city or state → *India*. Remote and
+open worldwide or APAC, or the post says it hires in India or works IST hours → *Remote, open to India*.
+Plain "Remote" with nothing more → *Remote, region not said* (not sent to Slack). Anything else →
+*Outside India*. Freshers: the years the post asks for (0–1), words like "freshers" or "entry level", or
+the title (Intern, Junior, Graduate). Posts that don't say how much experience are included. Change the
+limit under Settings → "Slack digest: jobs asking for at most … years". Each job is sent once; at most
+15 go in one message and the rest wait for the next run.
 
 ### 4. Gmail online (one time)
 1. In Google Cloud Console (https://console.cloud.google.com), in your project with the **Gmail API**

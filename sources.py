@@ -28,7 +28,48 @@ def _job(id, title, company, url, source, description="", location="", website="
             "location": re.sub(r"(,\s*)+", ", ", (location or "")).strip(" ,"), "website": website or "",
             "salary": _text(salary), "posted": day(posted), "job_type": _text(job_type).replace("_", " "),
             "level": _text(level), "category": _text(category),
+            "region": region(location, clean(description)),
             **experience(title, description, _text(level))}
+
+# ---------- India or not ----------
+
+INDIA = "India"
+OPEN_TO_INDIA = "Remote, open to India"
+REMOTE_UNKNOWN = "Remote, region not said"
+ABROAD = "Outside India"
+INDIA_FIT = (INDIA, OPEN_TO_INDIA)
+
+_INDIA_PLACES = re.compile(
+    r"\b(india|indian|bharat|bengaluru|bangalore|mumbai|bombay|pune|hyderabad|secunderabad|chennai|madras|"
+    r"delhi|new delhi|ncr|gurgaon|gurugram|noida|greater noida|faridabad|ghaziabad|kolkata|calcutta|"
+    r"ahmedabad|gandhinagar|surat|vadodara|jaipur|indore|bhopal|nagpur|nashik|lucknow|kanpur|chandigarh|mohali|"
+    r"kochi|cochin|trivandrum|thiruvananthapuram|coimbatore|madurai|mysuru|mysore|mangalore|mangaluru|"
+    r"visakhapatnam|vizag|vijayawada|bhubaneswar|patna|ranchi|raipur|dehradun|goa|guwahati|"
+    r"karnataka|maharashtra|telangana|tamil nadu|kerala|gujarat|rajasthan|uttar pradesh|west bengal|"
+    r"haryana|punjab|madhya pradesh|andhra pradesh|odisha)\b", re.I)
+_OPEN_WORLD = re.compile(r"\b(anywhere|worldwide|world ?wide|global(ly)?|international|apac|asia|"
+                         r"asia[- ]pacific|south asia|emea and apac|all countries|any country|any timezone)\b", re.I)
+_REMOTE = re.compile(r"\bremote|work from home|wfh|distributed\b", re.I)
+_INDIA_IN_POST = re.compile(r"\b(based in|located in|from|within|candidates in|residents? of|hiring in|"
+                            r"open to)\s+(?:\w+\s+){0,3}india\b|\bindia[- ]based\b|\bIST\b|\bindian standard time\b", re.I)
+
+def region(location, description=""):
+    """Is the job in India, or open to people in India? Returns one of:
+    India                   - the location names India or an Indian city/state
+    Remote, open to India   - remote and open worldwide/APAC, or the post says it hires in India
+    Remote, region not said - remote, but the post doesn't say where from (check before applying)
+    Outside India           - the location is somewhere else ("Berlin", "Remote - US only")"""
+    loc = location or ""
+    if _INDIA_PLACES.search(loc): return INDIA
+    remote = not loc.strip() or bool(_REMOTE.search(loc))
+    if _OPEN_WORLD.search(loc): return OPEN_TO_INDIA
+    if remote and _INDIA_IN_POST.search(description or ""): return OPEN_TO_INDIA
+    if remote:
+        # "Remote" plus another place ("Remote - US", "Remote, Germany") is limited to that place.
+        rest = re.sub(r"[^a-z ]", " ", _REMOTE.sub(" ", loc.lower())).split()
+        rest = [w for w in rest if w not in ("fully", "first", "only", "friendly", "ok", "optional", "hybrid")]
+        return ABROAD if rest else REMOTE_UNKNOWN
+    return ABROAD
 
 # ---------- experience ----------
 

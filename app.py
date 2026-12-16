@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response, RedirectResponse, JSONResponse, PlainTextResponse, HTMLResponse
 
-import sources, contacts, writer
+import sources, contacts, writer, digest
 
 HERE = Path(__file__).parent
 load_dotenv(HERE / ".env")
@@ -59,6 +59,8 @@ DEFAULT_CFG = {
     "default_mode": "placement",
     "max_age_days": 30,  # skip posts older than this (0 = keep all)
     "max_experience": None,  # skip posts asking for more years than this (None = keep all)
+    "digest_max_experience": 1,  # Slack digest: jobs asking for at most this many years (or not saying)
+    "digest_size": 15,           # Slack digest: most jobs in one message
     "profile": ("I'm [Your name], [your role] at NavGurukul Foundation, a non-profit that trains young people "
                 "from underserved communities as software engineers through a free, residential programme. "
                 "Our students build real projects in [React / Node / Python].\n"
@@ -119,8 +121,13 @@ def migrate():
         else:
             have = {r["name"] for r in c.execute("pragma table_info(jobs)").fetchall()}
         for col in ("location", "domain", "website", "contacts", "contact_name", "mode", "note",
-                    "salary", "posted", "job_type", "level", "category", "exp_min", "experience"):
+                    "salary", "posted", "job_type", "level", "category", "exp_min", "experience",
+                    "region", "notified"):
             if col not in have: c.execute(f"alter table jobs add column {col} text default ''")
+        if "region" not in have:  # work out India / not India for jobs saved before this existed
+            for r in c.execute("select id,location,description from jobs").fetchall():
+                c.execute("update jobs set region=? where id=?",
+                          (sources.region(r["location"], r["description"]), r["id"]))
         if "experience" not in have:  # read the experience asked for in jobs saved before this existed
             for r in c.execute("select id,title,description,level from jobs").fetchall():
                 e = sources.experience(r["title"], r["description"], r["level"])
@@ -236,7 +243,7 @@ def scout():
         keep = [j for j in res["jobs"] if wanted(j, c)]
         report[name] = len(keep); found += keep
 
-    added = 0
+    added, new_ids = 0, []
     with db() as conn:
         for j in found:
             if not j["title"]: continue
@@ -244,14 +251,46 @@ def scout():
                                (j["id"], j["company"], j["title"])).fetchone()
             if dup: continue
             conn.execute("""insert into jobs(id,title,company,url,source,description,location,website,mode,
-                                             salary,posted,job_type,level,category,exp_min,experience)
-                            values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                             salary,posted,job_type,level,category,exp_min,experience,region)
+                            values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                          (j["id"], j["title"], j["company"], j["url"], j["source"], j["description"],
                           j["location"], j["website"], c["default_mode"], j.get("salary", ""), j.get("posted", ""),
                           j.get("job_type", ""), j.get("level", ""), j.get("category", ""),
-                          j.get("exp_min", ""), j.get("experience", "")))
+                          j.get("exp_min", ""), j.get("experience", ""), j.get("region", "")))
             added += 1
     return {"added": added, "by_source": report}
+
+# ---------- slack digest ----------
+
+def send_digest(added=0, app_url=""):
+    """Posts the jobs not sent to Slack before that are in (or open to) India and fit freshers, after looking
+    up who to email at each. Marks them sent. Jobs over the size limit wait for the next run."""
+    hook = os.getenv("SLACK_WEBHOOK_URL", "").strip()
+    if not hook: return {"sent": 0, "skipped": "SLACK_WEBHOOK_URL is not set"}
+    c = cfg()
+    waiting = rows("""select id,title,company,url,description,location,region,salary,posted,experience,exp_min,
+                      domain,contacts from jobs where coalesce(notified,'')='' and stage not in ('Closed')""")
+    fit = [dict(r) for r in waiting if digest.fits(r, c["digest_max_experience"])]
+    picked = digest.pick(fit, c["digest_max_experience"], c["digest_size"])
+
+    def with_contacts(j):
+        j["contacts"] = json.loads(j.get("contacts") or "[]")
+        if not j["contacts"]:
+            try:
+                res = lookup_contacts(j["id"])
+                j["contacts"], j["domain"] = res["contacts"], res["domain"]
+            except Exception as e:   # one company's website failing mustn't stop the digest
+                print("contact lookup failed:", j["company"], type(e).__name__, e)
+        return j
+    with ThreadPoolExecutor(5) as pool:
+        picked = list(pool.map(with_contacts, picked))
+
+    digest.post(hook, digest.message(picked, added, len(fit), app_url))
+    if picked:
+        stamp = time.strftime("%Y-%m-%d %H:%M")
+        with db() as conn:
+            for j in picked: conn.execute("update jobs set notified=? where id=?", (stamp, j["id"]))
+    return {"sent": len(picked), "waiting": len(fit) - len(picked)}
 
 # ---------- contacts ----------
 
@@ -465,7 +504,13 @@ def cron_scout(request: Request):
     given = request.headers.get("authorization", "")
     if not secret or not hmac.compare_digest(given.encode(), f"Bearer {secret}".encode()):
         raise HTTPException(401, "Wrong or missing CRON_SECRET.")
-    return scout()
+    result = scout()
+    try:
+        result["slack"] = send_digest(result["added"], public_url(request))
+    except Exception as e:
+        print("slack digest failed:", type(e).__name__, e)
+        result["slack"] = {"sent": 0, "error": f"{type(e).__name__}: {e}"[:300]}
+    return result
 
 # ---------- gmail sign-in (online) ----------
 
@@ -514,6 +559,8 @@ KEYS = [
     ("ADZUNA_APP_ID", "Adzuna app ID", "Job sites", False, "https://developer.adzuna.com/signup",
      "Free. Adds the Indian job market."),
     ("ADZUNA_APP_KEY", "Adzuna app key", "Job sites", True, "https://developer.adzuna.com/signup", ""),
+    ("SLACK_WEBHOOK_URL", "Slack webhook address", "Slack digest", True, "https://api.slack.com/messaging/webhooks",
+     "After each scheduled search, new India / fresher jobs are posted to the Slack channel this address belongs to."),
 ]
 KEY_NAMES = {k[0] for k in KEYS}
 
@@ -559,12 +606,14 @@ def status():
             "profile_ready": "[Your name]" not in c["profile"] and bool(c["profile"].strip()),
             "adzuna": bool(os.getenv("ADZUNA_APP_ID") and os.getenv("ADZUNA_APP_KEY")),
             "gmail": bool(load_token()) or (not HOSTED and (HERE / "credentials.json").exists()),
-            "gmail_web": bool(web_client()), "hosted": HOSTED, "login": bool(app_password())}
+            "gmail_web": bool(web_client()), "hosted": HOSTED, "login": bool(app_password()),
+            "slack": bool(os.getenv("SLACK_WEBHOOK_URL"))}
 
 @app.get("/api/jobs")
 def jobs():
     found = rows("""select id,title,company,url,source,stage,contact,contact_name,draft,location,
-                    domain,contacts,mode,note,salary,posted,job_type,level,category,exp_min,experience from jobs
+                    domain,contacts,mode,note,salary,posted,job_type,level,category,exp_min,experience,region,
+                    notified from jobs
                     order by coalesce(nullif(posted,''), substr(cast(created as text),1,10)) desc, created desc""")
     out = []
     for r in found:
@@ -573,7 +622,7 @@ def jobs():
 
 @app.get("/api/jobs/export.csv")
 def export_jobs():
-    cols = ("id", "title", "company", "location", "salary", "experience", "posted", "job_type", "level", "category",
+    cols = ("id", "title", "company", "location", "region", "salary", "experience", "posted", "job_type", "level", "category",
             "url", "source", "stage", "domain", "contact", "contact_name", "mode", "draft", "created")
     found = rows(f"select {','.join(cols)} from jobs order by created desc")
     output = io.StringIO(newline="")
@@ -604,6 +653,15 @@ def bulk_stage(body: dict):
 
 @app.post("/api/scout")
 def run_scout(): return scout()
+
+@app.post("/api/slack/digest")
+def slack_digest_now(request: Request):
+    """Sends the Slack digest now (the 'Send to Slack now' button)."""
+    if not os.getenv("SLACK_WEBHOOK_URL"): raise HTTPException(400, "Add the Slack webhook address in Settings first.")
+    try:
+        return send_digest(0, public_url(request))
+    except RuntimeError as e:
+        raise HTTPException(502, str(e)) from e
 
 @app.get("/api/sources/check")
 def check_sources():
@@ -649,6 +707,10 @@ def set_cfg(body: dict):
         elif k == "max_age_days":
             if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 365:
                 raise HTTPException(422, "max_age_days must be a whole number from 0 to 365.")
+            current[k] = v
+        elif k in ("digest_max_experience", "digest_size"):
+            if not isinstance(v, int) or isinstance(v, bool) or not (0 <= v <= 30 if k == "digest_max_experience" else 1 <= v <= 24):
+                raise HTTPException(422, f"{k} must be a whole number ({'0 to 30' if k == 'digest_max_experience' else '1 to 24'}).")
             current[k] = v
         elif k == "max_experience":
             if v is not None and (not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 30):
