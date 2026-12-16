@@ -380,6 +380,8 @@
       </ol>
     </section>
 
+    <p id="gmail-banner" class="known" hidden>Gmail isn't connected, so emails and the daily digest can't be sent.
+      <a class="button secondary small" href="/auth/gmail">Connect Gmail</a></p>
     <nav id="tabs" class="tabs" role="tablist" aria-label="Job stage"></nav>
     <div class="filters">
       <input id="search" type="search" placeholder="Search by job title, company or city…" aria-label="Search jobs">
@@ -549,6 +551,7 @@
       <div class="dlg-foot" style="justify-content:flex-start">
         <button id="slack-now" class="secondary" type="button">Send digest now</button>
         <button id="slack-check" class="secondary" type="button">Check Slack</button>
+        <a class="button secondary gmail-connect-link" href="/auth/gmail" hidden>Connect Gmail</a>
       </div>
 
       <details id="keys-box">
@@ -852,9 +855,14 @@
       document.querySelectorAll(".gmail-connect-link").forEach((el) => { el.hidden = !canConnect; });
       $("#gmail-state").textContent = status.gmail
         ? "Gmail is connected. To use a different account, connect again."
-        : canConnect ? "Gmail isn't connected yet." : "Gmail isn't set up. See the README.";
+        : canConnect ? "Gmail isn't connected yet. Click Connect Gmail and sign in with Google."
+        : status.hosted
+          ? "The app can't see a Google sign-in client yet. In Render → Environment, add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET exactly as written, then choose “Save, rebuild, and deploy” and reload this page in two minutes."
+          : "Gmail isn't set up. See the README.";
+      $("#gmail-box").open = !status.gmail;
       if (status.hosted) $("#keys-where").textContent = "It's stored in the app's database.";
       $("#logout-line").hidden = !status.login;
+      $("#gmail-banner").hidden = status.gmail || !canConnect;
       renderSetup();
     }
 
@@ -1350,8 +1358,10 @@
 
     const back = new URLSearchParams(location.search).get("gmail");
     if (back) {
-      say(back === "connected" ? "Gmail is connected. Emails can now go to your Gmail drafts."
-                               : "Gmail wasn't connected. Try again, and allow access when Google asks.", back !== "connected");
+      say(back === "connected" ? "Gmail is connected. Emails can go to your Gmail drafts, and the daily digest is sent from it."
+        : "Gmail wasn't connected. Try again, and allow access when Google asks. If Google showed “redirect_uri_mismatch”, add this " +
+          "app's /auth/gmail/callback address to the sign-in client in Google Cloud; if it said access was blocked, add your Gmail " +
+          "under OAuth consent screen → Test users. (Tap this message to close it.)", back !== "connected");
       history.replaceState(null, "", "/");
     }
     load();
