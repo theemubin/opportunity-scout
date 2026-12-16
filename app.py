@@ -1,6 +1,6 @@
 """Opportunity Scout: finds roles on public job APIs, finds who to email, drafts personal outreach,
 and saves it to Gmail drafts for you to review and send."""
-import os, json, base64, sqlite3, csv, io, mimetypes, hmac, hashlib, time, asyncio
+import os, re, json, base64, sqlite3, csv, io, mimetypes, hmac, hashlib, time, asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from email.mime.multipart import MIMEMultipart
@@ -409,6 +409,21 @@ def mail_method():
     if os.getenv("SMTP_HOST", "").strip(): return "smtp"
     return ""
 
+def gmail_problem(e):
+    """A Google API error in plain words, with what to do about it. '' if it isn't one we recognise."""
+    text = str(e)
+    status = getattr(getattr(e, "resp", None), "status", None)
+    if "accessNotConfigured" in text or "has not been used in project" in text or "it is disabled" in text:
+        m = re.search(r"project[ =](\d+)", text)
+        link = "https://console.cloud.google.com/apis/library/gmail.googleapis.com" + (f"?project={m.group(1)}" if m else "")
+        return ("The Gmail API is switched off in your Google Cloud project. Open " + link +
+                ", click Enable, wait a few minutes and try again. No need to reconnect Gmail.")
+    if status == 403 and ("insufficient" in text.lower() or "scope" in text.lower()):
+        return "Gmail didn't give the app permission to send. Click Connect Gmail again and allow every box Google shows."
+    if status == 401 or "invalid_grant" in text:
+        return "The Gmail sign-in has expired or was removed. Click Connect Gmail again."
+    return ""
+
 def send_email(to, subj, html, text):
     """Sends one email (not a draft). Gmail sends from your own account; it already has permission to."""
     how = mail_method()
@@ -416,7 +431,12 @@ def send_email(to, subj, html, text):
         m = MIMEMultipart("alternative")
         m.attach(MIMEText(text, "plain", "utf-8")); m.attach(MIMEText(html, "html", "utf-8"))
         m["to"], m["subject"] = to, subj
-        gmail().users().messages().send(userId="me", body={"raw": base64.urlsafe_b64encode(m.as_bytes()).decode()}).execute()
+        try:
+            gmail().users().messages().send(userId="me", body={"raw": base64.urlsafe_b64encode(m.as_bytes()).decode()}).execute()
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise RuntimeError(gmail_problem(e) or f"Gmail: {e}"[:300]) from e
     elif how == "resend":
         r = httpx.post("https://api.resend.com/emails", timeout=30,
                        headers={"Authorization": f"Bearer {os.getenv('RESEND_API_KEY').strip()}"},
@@ -471,7 +491,7 @@ def send_digest(added=0, app_url=""):
             delivered = True; result["email"] = "sent"
         except Exception as e:
             print("digest email failed:", type(e).__name__, e)
-            result["email"] = f"failed: {getattr(e, 'detail', None) or e}"[:300]
+            result["email"] = f"failed: {getattr(e, 'detail', None) or e}"[:400]
     if "slack" in targets:
         try:
             post_to_slack(digest.message(picked, added, len(fit), app_url))
@@ -1021,7 +1041,12 @@ def to_gmail(jid: str):
     subject, body = split_draft(j["draft"], f"{j['title']} at {j['company']}")
     files = cfg()["attachments"].get(j["mode"] or "placement", [])
     m = build_message(j["contact"], subject, body, files)
-    gmail().users().drafts().create(userId="me", body={"message": {"raw": base64.urlsafe_b64encode(m.as_bytes()).decode()}}).execute()
+    try:
+        gmail().users().drafts().create(userId="me", body={"message": {"raw": base64.urlsafe_b64encode(m.as_bytes()).decode()}}).execute()
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(502, gmail_problem(e) or f"Gmail said: {e}"[:300]) from e
     update(jid, stage="Emailed")
     with db() as c: log_outreach(c, job(jid), "Gmail draft", subject)
     return {"ok": True, "attachments": len(files)}

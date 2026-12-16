@@ -672,3 +672,27 @@ def test_digest_email_is_a_setting(api, monkeypatch):
     client.post("/api/config", json={"digest_email": ""})
     monkeypatch.setenv("DIGEST_EMAIL_TO", "old@example.org")   # set in Render earlier: still used
     assert app.digest_email() == "old@example.org"
+
+def test_gmail_api_switched_off_is_explained(api, monkeypatch):
+    app, client = api
+    class Resp: status = 403
+    class FakeHttpError(Exception):
+        resp = Resp()
+    err = FakeHttpError('<HttpError 403 "Gmail API has not been used in project 123456 before or it is disabled. '
+                        'Enable it by visiting ...". Details: "[{\'reason\': \'accessNotConfigured\'}]">')
+    msg = app.gmail_problem(err)
+    assert "switched off" in msg and "gmail.googleapis.com?project=123456" in msg
+    class Bad:
+        def users(self): return self
+        def messages(self): return self
+        def drafts(self): return self
+        def send(self, **kw): return self
+        def create(self, **kw): return self
+        def execute(self): raise err
+    monkeypatch.setattr(app, "load_token", lambda: "{}")
+    monkeypatch.setattr(app, "gmail", lambda: Bad())
+    with pytest.raises(RuntimeError, match="switched off"):
+        app.send_email("me@example.org", "s", "<p>h</p>", "t")
+    client.post("/api/jobs/j1", json={"contact": "hr@acme.io", "draft": "Subject: hi\n\nHello"})
+    r = client.post("/api/jobs/j1/gmail")
+    assert r.status_code == 502 and "switched off" in r.json()["detail"]
