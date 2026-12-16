@@ -542,9 +542,11 @@
       <input id="max-exp" type="number" min="0" max="30" class="narrow" placeholder="Keep all">
       <p class="hint">For referring students, 1 or 2 works well. Leave empty to keep every job. Jobs that don't say are always kept.</p>
 
+      <label for="digest-email">Send the daily digest to</label>
+      <input id="digest-email" type="text" inputmode="email" autocomplete="email" placeholder="you@example.org (several: separate with commas)">
       <label for="digest-exp">Daily digest: jobs asking for at most … years of experience</label>
       <input id="digest-exp" type="number" min="0" max="30" class="narrow">
-      <p class="hint">After each scheduled search (09:00 and 18:00 India time), new jobs in India or open to India are emailed to you, with who to email. 1 means freshers. Jobs that don't say how much experience are included. Add your address under Keys and connections → “Send the digest to”. It's sent from your connected Gmail.</p>
+      <p class="hint">After each scheduled search (09:00 and 18:00 India time), new jobs in India or open to India are emailed to you, with who to email. 1 means freshers. Jobs that don't say how much experience are included. It's sent from your connected Gmail.</p>
       <label for="digest-cities">Daily digest: only office jobs in these cities (one per line)</label>
       <textarea id="digest-cities" placeholder="Leave empty for all of India, e.g.&#10;Pune&#10;Bengaluru"></textarea>
       <p class="hint">Remote jobs open to India are always sent, since you can do them from any city. Bangalore or Bengaluru both work.</p>
@@ -1226,6 +1228,7 @@
         $("#max-exp").value = c.max_experience ?? "";
         $("#digest-exp").value = c.digest_max_experience ?? 1;
         $("#digest-cities").value = (c.digest_cities || []).join("\n");
+        $("#digest-email").value = c.digest_email || "";
         settingsSnapshot = settingsState();
         $("#settings-dlg").showModal();
       } catch (e) { say(e.message, true); }
@@ -1246,6 +1249,14 @@
     function tryClose(d) { if (okToClose(d)) d.close(); }
 
     async function saveSettings() {
+      // Keys typed in "Keys and connections" are saved too, so the one Save button saves everything.
+      const typed = {};
+      document.querySelectorAll("#keys-list [data-key]").forEach((i) => { if (i.value.trim()) typed[i.dataset.key] = i.value.trim(); });
+      document.querySelectorAll("#keys-list [data-clear]:checked").forEach((c) => { if (!(c.dataset.clear in typed)) typed[c.dataset.clear] = ""; });
+      if (Object.keys(typed).length) {
+        try { await api("/api/keys", "POST", typed); await loadKeys(); }
+        catch (e) { say(e.message, true); return; }
+      }
       const list = (v) => v.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
       const lines = (v) => v.split("\n").map((x) => x.trim()).filter(Boolean);
       const sourcesOn = {};
@@ -1261,6 +1272,7 @@
           max_age_days: Math.max(0, Math.min(365, parseInt($("#max-age").value, 10) || 0)),
           max_experience: $("#max-exp").value.trim() === "" ? null : Math.max(0, Math.min(30, parseInt($("#max-exp").value, 10) || 0)),
           digest_cities: list($("#digest-cities").value),
+          digest_email: $("#digest-email").value.trim(),
           digest_max_experience: Math.max(0, Math.min(30, parseInt($("#digest-exp").value, 10) || 0))
         });
         $("#settings-dlg").close();
@@ -1308,6 +1320,8 @@
     });
     $("#slack-now").onclick = (e) => busy(e.currentTarget, async () => {
       try {
+        const to = $("#digest-email").value.trim();
+        if (to) await api("/api/config", "POST", { digest_email: to });   // use the address just typed, even before Save
         const r = await api("/api/digest/send", "POST");
         const where = ["email", "slack"].filter((k) => r[k] === "sent").map((k) => k === "email" ? "your email" : "Slack").join(" and ");
         const failed = ["email", "slack"].filter((k) => String(r[k] || "").startsWith("failed")).map((k) => r[k]).join(" ");

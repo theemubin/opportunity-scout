@@ -658,3 +658,17 @@ def test_slack_token_posts_and_check(api, monkeypatch):
     assert url.endswith("chat.postMessage") and auth == "Bearer xoxb-1" and body["channel"] == "#jobs" and body["blocks"]
     monkeypatch.setenv("SLACK_TOKEN", "xoxe.xoxp-1")
     assert client.post("/api/slack/check").json()["expires"]
+
+def test_digest_email_is_a_setting(api, monkeypatch):
+    app, client = api
+    monkeypatch.delenv("DIGEST_EMAIL_TO", raising=False); monkeypatch.delenv("SLACK_WEBHOOK_URL", raising=False)
+    monkeypatch.delenv("SLACK_TOKEN", raising=False)
+    assert app.digest_targets() == []
+    r = client.post("/api/config", json={"digest_email": "me@example.org,  you@example.org "})
+    assert r.status_code == 200 and r.json()["digest_email"] == "me@example.org, you@example.org"
+    assert app.digest_targets() == ["email"] and app.digest_email() == "me@example.org, you@example.org"
+    r = client.post("/api/config", json={"digest_email": "me@example"})
+    assert r.status_code == 422 and "me@example" in r.json()["detail"]
+    client.post("/api/config", json={"digest_email": ""})
+    monkeypatch.setenv("DIGEST_EMAIL_TO", "old@example.org")   # set in Render earlier: still used
+    assert app.digest_email() == "old@example.org"

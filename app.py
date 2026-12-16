@@ -62,6 +62,7 @@ DEFAULT_CFG = {
     "digest_max_experience": 1,  # Slack digest: jobs asking for at most this many years (or not saying)
     "digest_size": 15,           # Slack digest: most jobs in one message
     "digest_cities": [],         # Slack digest: only office jobs in these cities (empty = all of India)
+    "digest_email": "",          # where the daily digest is emailed (several: separated by commas)
     "profile": ("I'm [Your name], [your role] at NavGurukul Foundation, a non-profit that trains young people "
                 "from underserved communities as software engineers through a free, residential programme. "
                 "Our students build real projects in [React / Node / Python].\n"
@@ -75,6 +76,10 @@ DEFAULT_CFG = {
 }
 LIST_KEYS = ("roles", "locations", "boards", "greenhouse", "lever", "digest_cities")
 TEXT_KEYS = ("profile", "pitch_placement", "pitch_collaboration", "style_sample")
+
+def digest_email():
+    """Where the digest is emailed: Settings, or else DIGEST_EMAIL_TO (set in Render, or saved as a key earlier)."""
+    return (cfg().get("digest_email") or os.getenv("DIGEST_EMAIL_TO", "")).strip()
 
 # ---------- storage ----------
 
@@ -384,7 +389,7 @@ def scout():
 def digest_targets():
     """Where the digest goes: an email address (DIGEST_EMAIL_TO) and/or Slack (SLACK_WEBHOOK_URL)."""
     out = []
-    if os.getenv("DIGEST_EMAIL_TO", "").strip(): out.append("email")
+    if digest_email(): out.append("email")
     if os.getenv("SLACK_WEBHOOK_URL", "").strip() or slack_token(): out.append("slack")
     return out
 
@@ -460,7 +465,7 @@ def send_digest(added=0, app_url=""):
     result, delivered = {"sent": 0, "waiting": len(fit) - len(picked)}, False
     if "email" in targets and picked:
         try:
-            send_email(os.getenv("DIGEST_EMAIL_TO").strip(),
+            send_email(digest_email(),
                        digest.subject(picked, time.strftime("%d %b, %H:%M")) + " · Opportunity Scout",
                        digest.email_html(picked, added, len(fit), app_url), digest.email_text(picked, added, len(fit), app_url))
             delivered = True; result["email"] = "sent"
@@ -758,8 +763,6 @@ KEYS = [
     ("ADZUNA_APP_ID", "Adzuna app ID", "Job sites", False, "https://developer.adzuna.com/signup",
      "Free. Adds the Indian job market."),
     ("ADZUNA_APP_KEY", "Adzuna app key", "Job sites", True, "https://developer.adzuna.com/signup", ""),
-    ("DIGEST_EMAIL_TO", "Send the digest to", "Daily digest", False, "",
-     "Your email address (several: separate with commas). After each scheduled search, new India / fresher jobs are emailed here."),
     ("RESEND_API_KEY", "Resend API key", "Daily digest", True, "https://resend.com/api-keys",
      "Only if Gmail isn't connected. Free; without your own domain it can only send to the address you signed up with."),
     ("SMTP_HOST", "Mail server (SMTP) host", "Daily digest", False, "",
@@ -890,7 +893,7 @@ def slack_check():
 @app.post("/api/slack/digest")
 def digest_now(request: Request):
     """Sends the digest now (the 'Send digest now' button)."""
-    if not digest_targets(): raise HTTPException(400, "Add your email under Settings → Keys and connections → Send the digest to.")
+    if not digest_targets(): raise HTTPException(400, "Add your email under Settings → “Send the daily digest to”, and click Save.")
     if "email" in digest_targets() and digest_targets() == ["email"] and not mail_method():
         raise HTTPException(400, "Connect Gmail first (or add a Resend key or mail server) so the app can send email.")
     try:
@@ -943,6 +946,12 @@ def set_cfg(body: dict):
             if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 365:
                 raise HTTPException(422, "max_age_days must be a whole number from 0 to 365.")
             current[k] = v
+        elif k == "digest_email":
+            addrs = [a.strip() for a in str(v if isinstance(v, str) else "").split(",") if a.strip()]
+            bad = [a for a in addrs if not contacts.EMAIL_RE.fullmatch(a)]
+            if not isinstance(v, str) or bad:
+                raise HTTPException(422, f"“{', '.join(bad) or v}” doesn't look like an email address.")
+            current[k] = ", ".join(addrs)
         elif k in ("digest_max_experience", "digest_size"):
             if not isinstance(v, int) or isinstance(v, bool) or not (0 <= v <= 30 if k == "digest_max_experience" else 1 <= v <= 24):
                 raise HTTPException(422, f"{k} must be a whole number ({'0 to 30' if k == 'digest_max_experience' else '1 to 24'}).")
