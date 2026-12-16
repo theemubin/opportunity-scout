@@ -506,7 +506,7 @@
         <select id="co-status" aria-label="Filter by status"></select>
         <a class="button secondary small" href="/api/companies/export.csv" download>Download companies (CSV)</a>
       </div>
-      <p class="hint">Grows by itself: each time contacts are looked up (by you, or for the Slack digest) and each time you email someone. A company moves to Contacted or In conversation as its jobs move; Partner and Not interested are yours to set. <a href="/api/jobs/export.csv" download>Download all jobs (CSV)</a></p>
+      <p class="hint">Grows by itself: each time contacts are looked up (by you, or for the daily digest) and each time you email someone. A company moves to Contacted or In conversation as its jobs move; Partner and Not interested are yours to set. <a href="/api/jobs/export.csv" download>Download all jobs (CSV)</a></p>
       <div id="co-list"></div>
     </div>
   </dialog>
@@ -540,14 +540,15 @@
       <input id="max-exp" type="number" min="0" max="30" class="narrow" placeholder="Keep all">
       <p class="hint">For referring students, 1 or 2 works well. Leave empty to keep every job. Jobs that don't say are always kept.</p>
 
-      <label for="digest-exp">Slack digest: jobs asking for at most … years of experience</label>
+      <label for="digest-exp">Daily digest: jobs asking for at most … years of experience</label>
       <input id="digest-exp" type="number" min="0" max="30" class="narrow">
-      <p class="hint">After each scheduled search, new jobs in India or open to India are posted to Slack, with who to email. 1 means freshers. Jobs that don't say how much experience are included. Add the Slack webhook address under Keys and connections.</p>
-      <label for="digest-cities">Slack digest: only office jobs in these cities (one per line)</label>
+      <p class="hint">After each scheduled search (09:00 and 18:00 India time), new jobs in India or open to India are emailed to you, with who to email. 1 means freshers. Jobs that don't say how much experience are included. Add your address under Keys and connections → “Send the digest to”. It's sent from your connected Gmail.</p>
+      <label for="digest-cities">Daily digest: only office jobs in these cities (one per line)</label>
       <textarea id="digest-cities" placeholder="Leave empty for all of India, e.g.&#10;Pune&#10;Bengaluru"></textarea>
       <p class="hint">Remote jobs open to India are always sent, since you can do them from any city. Bangalore or Bengaluru both work.</p>
       <div class="dlg-foot" style="justify-content:flex-start">
-        <button id="slack-now" class="secondary" type="button">Send to Slack now</button>
+        <button id="slack-now" class="secondary" type="button">Send digest now</button>
+        <button id="slack-check" class="secondary" type="button">Check Slack</button>
       </div>
 
       <details id="keys-box">
@@ -1287,11 +1288,23 @@
     $("#exp-filter").onchange = render;
     $("#region-filter").onchange = render;
     $("#city-filter").onchange = render;
+    $("#slack-check").onclick = (e) => busy(e.currentTarget, async () => {
+      try {
+        const r = await api("/api/slack/check", "POST");
+        if (r.webhook) say("A Slack webhook address is saved. Click Send digest now to try it.");
+        else if (!r.ok) say(`Slack token doesn't work: ${r.error}`, true);
+        else say(`Slack token works: ${r.bot ? "bot" : "user"} “${r.user}” in ${r.team}.` +
+                 (r.channel ? ` Digest goes to ${r.channel}.` : " Add the Slack channel too.") +
+                 (r.expires ? " This token expires in about 12 hours: use a bot token (xoxb-…) for the daily runs." : ""), r.expires || !r.channel);
+      } catch (err) { say(err.message, true); }
+    });
     $("#slack-now").onclick = (e) => busy(e.currentTarget, async () => {
       try {
-        const r = await api("/api/slack/digest", "POST");
-        say(r.sent ? `Sent ${r.sent} jobs to Slack.${r.waiting ? ` ${r.waiting} more go next time.` : ""}`
-                   : "Nothing new for Slack: every India / fresher job has already been sent. Slack got a short note.");
+        const r = await api("/api/digest/send", "POST");
+        const where = ["email", "slack"].filter((k) => r[k] === "sent").map((k) => k === "email" ? "your email" : "Slack").join(" and ");
+        const failed = ["email", "slack"].filter((k) => String(r[k] || "").startsWith("failed")).map((k) => r[k]).join(" ");
+        say(r.sent ? `Sent ${r.sent} jobs to ${where}.${r.waiting ? ` ${r.waiting} more go next time.` : ""}${failed ? " " + failed : ""}`
+                   : "Nothing new to send: every India / fresher job has already gone out.", !!failed);
         await load();
       } catch (err) { say(err.message, true); }
     });

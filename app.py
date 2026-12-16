@@ -379,13 +379,65 @@ def scout():
             added += 1
     return {"added": added, "by_source": report}
 
-# ---------- slack digest ----------
+# ---------- the digest (email and Slack) ----------
+
+def digest_targets():
+    """Where the digest goes: an email address (DIGEST_EMAIL_TO) and/or Slack (SLACK_WEBHOOK_URL)."""
+    out = []
+    if os.getenv("DIGEST_EMAIL_TO", "").strip(): out.append("email")
+    if os.getenv("SLACK_WEBHOOK_URL", "").strip() or slack_token(): out.append("slack")
+    return out
+
+def slack_token():
+    """(token, channel) when a Slack token and channel are saved, else None."""
+    tok, ch = os.getenv("SLACK_TOKEN", "").strip(), os.getenv("SLACK_CHANNEL", "").strip()
+    return (tok, ch) if tok and ch else None
+
+def post_to_slack(payload):
+    if slack_token(): digest.post_with_token(*slack_token(), payload)
+    else: digest.post(os.getenv("SLACK_WEBHOOK_URL").strip(), payload)
+
+def mail_method():
+    """How an email can go out: the connected Gmail, a Resend key, or a mail server. '' when none is set up."""
+    if load_token(): return "gmail"
+    if os.getenv("RESEND_API_KEY", "").strip(): return "resend"
+    if os.getenv("SMTP_HOST", "").strip(): return "smtp"
+    return ""
+
+def send_email(to, subj, html, text):
+    """Sends one email (not a draft). Gmail sends from your own account; it already has permission to."""
+    how = mail_method()
+    if how == "gmail":
+        m = MIMEMultipart("alternative")
+        m.attach(MIMEText(text, "plain", "utf-8")); m.attach(MIMEText(html, "html", "utf-8"))
+        m["to"], m["subject"] = to, subj
+        gmail().users().messages().send(userId="me", body={"raw": base64.urlsafe_b64encode(m.as_bytes()).decode()}).execute()
+    elif how == "resend":
+        r = httpx.post("https://api.resend.com/emails", timeout=30,
+                       headers={"Authorization": f"Bearer {os.getenv('RESEND_API_KEY').strip()}"},
+                       json={"from": os.getenv("DIGEST_EMAIL_FROM") or "Opportunity Scout <onboarding@resend.dev>",
+                             "to": [x.strip() for x in to.split(",") if x.strip()], "subject": subj, "html": html, "text": text})
+        if r.status_code >= 300: raise RuntimeError(f"Resend said {r.status_code}: {r.text[:200]}")
+    elif how == "smtp":
+        import smtplib
+        m = MIMEMultipart("alternative")
+        m.attach(MIMEText(text, "plain", "utf-8")); m.attach(MIMEText(html, "html", "utf-8"))
+        sender = os.getenv("DIGEST_EMAIL_FROM") or os.getenv("SMTP_USER", "")
+        m["to"], m["subject"], m["from"] = to, subj, sender
+        port = int(os.getenv("SMTP_PORT") or 587)
+        with (smtplib.SMTP_SSL if port == 465 else smtplib.SMTP)(os.getenv("SMTP_HOST").strip(), port, timeout=30) as srv:
+            if port != 465: srv.starttls()
+            if os.getenv("SMTP_USER"): srv.login(os.getenv("SMTP_USER"), os.getenv("SMTP_PASSWORD", ""))
+            srv.send_message(m)
+    else:
+        raise RuntimeError("No way to send email yet: connect Gmail, or add a Resend key or mail server in Settings.")
 
 def send_digest(added=0, app_url=""):
-    """Posts the jobs not sent to Slack before that are in (or open to) India and fit freshers, after looking
-    up who to email at each. Marks them sent. Jobs over the size limit wait for the next run."""
-    hook = os.getenv("SLACK_WEBHOOK_URL", "").strip()
-    if not hook: return {"sent": 0, "skipped": "SLACK_WEBHOOK_URL is not set"}
+    """Sends the jobs not sent before that are in (or open to) India and fit freshers, after looking up who to
+    email at each: by email (DIGEST_EMAIL_TO) and/or to Slack (SLACK_WEBHOOK_URL). Marks them sent if at least
+    one way worked. Jobs over the size limit wait for the next run. An email only goes out when there's something new."""
+    targets = digest_targets()
+    if not targets: return {"sent": 0, "skipped": "Add DIGEST_EMAIL_TO (or SLACK_WEBHOOK_URL) in Settings."}
     c = cfg()
     waiting = rows("""select id,title,company,url,description,location,region,city,salary,posted,experience,exp_min,
                       domain,contacts from jobs where coalesce(notified,'')='' and stage not in ('Closed')""")
@@ -405,12 +457,31 @@ def send_digest(added=0, app_url=""):
         picked = list(pool.map(with_contacts, picked))
     for j in picked: j["company_book"] = company_summary(j.get("domain"))
 
-    digest.post(hook, digest.message(picked, added, len(fit), app_url))
+    result, delivered = {"sent": 0, "waiting": len(fit) - len(picked)}, False
+    if "email" in targets and picked:
+        try:
+            send_email(os.getenv("DIGEST_EMAIL_TO").strip(),
+                       digest.subject(picked, time.strftime("%d %b, %H:%M")) + " · Opportunity Scout",
+                       digest.email_html(picked, added, len(fit), app_url), digest.email_text(picked, added, len(fit), app_url))
+            delivered = True; result["email"] = "sent"
+        except Exception as e:
+            print("digest email failed:", type(e).__name__, e)
+            result["email"] = f"failed: {getattr(e, 'detail', None) or e}"[:300]
+    if "slack" in targets:
+        try:
+            post_to_slack(digest.message(picked, added, len(fit), app_url))
+            delivered = True; result["slack"] = "sent"
+        except Exception as e:
+            print("slack digest failed:", type(e).__name__, e)
+            result["slack"] = f"failed: {e}"[:300]
+    if not delivered and picked:
+        raise RuntimeError("; ".join(f"{k}: {v}" for k, v in result.items() if k in ("email", "slack")) or "Nothing could be sent.")
     if picked:
         stamp = time.strftime("%Y-%m-%d %H:%M")
         with db() as conn:
             for j in picked: conn.execute("update jobs set notified=? where id=?", (stamp, j["id"]))
-    return {"sent": len(picked), "waiting": len(fit) - len(picked)}
+    result["sent"] = len(picked)
+    return result
 
 # ---------- contacts ----------
 
@@ -634,10 +705,10 @@ def cron_scout(request: Request):
         raise HTTPException(401, "Wrong or missing CRON_SECRET.")
     result = scout()
     try:
-        result["slack"] = send_digest(result["added"], public_url(request))
+        result["digest"] = send_digest(result["added"], public_url(request))
     except Exception as e:
-        print("slack digest failed:", type(e).__name__, e)
-        result["slack"] = {"sent": 0, "error": f"{type(e).__name__}: {e}"[:300]}
+        print("digest failed:", type(e).__name__, e)
+        result["digest"] = {"sent": 0, "error": f"{type(e).__name__}: {e}"[:300]}
     return result
 
 # ---------- gmail sign-in (online) ----------
@@ -687,8 +758,24 @@ KEYS = [
     ("ADZUNA_APP_ID", "Adzuna app ID", "Job sites", False, "https://developer.adzuna.com/signup",
      "Free. Adds the Indian job market."),
     ("ADZUNA_APP_KEY", "Adzuna app key", "Job sites", True, "https://developer.adzuna.com/signup", ""),
-    ("SLACK_WEBHOOK_URL", "Slack webhook address", "Slack digest", True, "https://api.slack.com/messaging/webhooks",
-     "After each scheduled search, new India / fresher jobs are posted to the Slack channel this address belongs to."),
+    ("DIGEST_EMAIL_TO", "Send the digest to", "Daily digest", False, "",
+     "Your email address (several: separate with commas). After each scheduled search, new India / fresher jobs are emailed here."),
+    ("RESEND_API_KEY", "Resend API key", "Daily digest", True, "https://resend.com/api-keys",
+     "Only if Gmail isn't connected. Free; without your own domain it can only send to the address you signed up with."),
+    ("SMTP_HOST", "Mail server (SMTP) host", "Daily digest", False, "",
+     "Only if neither Gmail nor Resend is set. e.g. smtp.gmail.com with a Google app password."),
+    ("SMTP_PORT", "Mail server port", "Daily digest", False, "", "587 (default) or 465."),
+    ("SMTP_USER", "Mail server user", "Daily digest", False, "", ""),
+    ("SMTP_PASSWORD", "Mail server password", "Daily digest", True, "", ""),
+    ("DIGEST_EMAIL_FROM", "Send the digest from", "Daily digest", False, "",
+     "Optional. For Resend, an address on a domain you verified there."),
+    ("SLACK_TOKEN", "Slack token", "Slack", True, "https://api.slack.com/apps",
+     "Paste a Slack app token: xoxb-… (a bot, best) or xoxp-… (posts as you). Tokens starting xoxe. expire in about "
+     "12 hours, so they stop working by the next run. Needs the chat:write permission."),
+    ("SLACK_CHANNEL", "Slack channel", "Slack", False, "",
+     "Where the digest goes, e.g. #job-alerts or the channel ID (C0123…). For a bot, invite it to the channel first."),
+    ("SLACK_WEBHOOK_URL", "Slack webhook address", "Slack", True, "https://api.slack.com/messaging/webhooks",
+     "Instead of a token: an Incoming Webhook address (https://hooks.slack.com/services/…)."),
 ]
 KEY_NAMES = {k[0] for k in KEYS}
 
@@ -735,7 +822,7 @@ def status():
             "adzuna": bool(os.getenv("ADZUNA_APP_ID") and os.getenv("ADZUNA_APP_KEY")),
             "gmail": bool(load_token()) or (not HOSTED and (HERE / "credentials.json").exists()),
             "gmail_web": bool(web_client()), "hosted": HOSTED, "login": bool(app_password()),
-            "slack": bool(os.getenv("SLACK_WEBHOOK_URL"))}
+            "slack": bool(os.getenv("SLACK_WEBHOOK_URL")), "digest": digest_targets(), "mail": mail_method()}
 
 @app.get("/api/jobs")
 def jobs():
@@ -787,10 +874,25 @@ def bulk_stage(body: dict):
 @app.post("/api/scout")
 def run_scout(): return scout()
 
+@app.post("/api/slack/check")
+def slack_check():
+    """Checks the saved Slack token (the 'Check Slack' button) without posting anything."""
+    tok = os.getenv("SLACK_TOKEN", "").strip()
+    if not tok:
+        if os.getenv("SLACK_WEBHOOK_URL"): return {"ok": True, "webhook": True}
+        raise HTTPException(400, "Paste a Slack token (or webhook address) under Keys and connections first.")
+    res = digest.check_token(tok)
+    res["channel"] = os.getenv("SLACK_CHANNEL", "")
+    res["expires"] = tok.startswith("xoxe")
+    return res
+
+@app.post("/api/digest/send")
 @app.post("/api/slack/digest")
-def slack_digest_now(request: Request):
-    """Sends the Slack digest now (the 'Send to Slack now' button)."""
-    if not os.getenv("SLACK_WEBHOOK_URL"): raise HTTPException(400, "Add the Slack webhook address in Settings first.")
+def digest_now(request: Request):
+    """Sends the digest now (the 'Send digest now' button)."""
+    if not digest_targets(): raise HTTPException(400, "Add your email under Settings → Keys and connections → Send the digest to.")
+    if "email" in digest_targets() and digest_targets() == ["email"] and not mail_method():
+        raise HTTPException(400, "Connect Gmail first (or add a Resend key or mail server) so the app can send email.")
     try:
         return send_digest(0, public_url(request))
     except RuntimeError as e:

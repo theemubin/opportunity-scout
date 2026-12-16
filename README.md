@@ -86,6 +86,27 @@ The free plan sleeps after 15 minutes without visitors, so the app can't run its
 Run it once by hand from the **Actions** tab to check. GitHub stops scheduled runs in a repo with no
 activity for 60 days; push anything to restart them.
 
+### Daily email digest
+After each scheduled search (09:00 and 18:00 India time) the app emails you the new India / fresher jobs:
+role, company, city, experience, salary, a short snapshot, skills, company website, job link, who to email,
+and whether you've written to the company before. An email only goes out when there's something new.
+
+1. Connect Gmail (step 4 below): the digest is sent from your own Gmail. No Gmail? Add a free Resend key
+   (https://resend.com; without your own domain it can only send to the address you signed up with) or any
+   mail server under Settings → Keys and connections.
+2. Settings → Keys and connections → **Send the digest to**: your email address (several: separate with commas).
+3. Click **Send digest now** in Settings to try it.
+
+### Slack (optional)
+Under Settings → Keys and connections → Slack, paste either:
+- a **Slack token** and **channel**. Use a bot token (`xoxb-…`) from a Slack app with the `chat:write`
+  permission, and invite the bot to the channel. A user token (`xoxp-…`) also works and posts as you. Tokens
+  starting `xoxe.` expire in about 12 hours, so they stop working before the next run. **Check Slack** tells
+  you whose token it is and whether it works; or
+- a **Slack webhook address** (`https://hooks.slack.com/services/…`, from the app's Incoming Webhooks).
+
+The same digest then also goes to Slack.
+
 ### Daily Slack digest
 After each scheduled search, the app posts the new jobs that are **in India or open to India** and
 **fit freshers** to a Slack channel. Each job shows the role and company, location, experience, salary,

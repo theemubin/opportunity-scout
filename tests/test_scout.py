@@ -481,10 +481,10 @@ def test_cron_sends_slack_digest_once(api, monkeypatch):
     monkeypatch.setattr(digest, "post", lambda hook, payload, client=None: posts.append(payload))
     client.post("/api/config", json={"roles": ["react"], "locations": ["India", "Remote"]})
     r = client.post("/api/cron/scout", headers={"Authorization": "Bearer s"}).json()
-    assert r["added"] == 2 and r["slack"] == {"sent": 1, "waiting": 0}
+    assert r["added"] == 2 and r["digest"] == {"sent": 1, "waiting": 0, "slack": "sent"}
     assert looked == ["f-1"] and "hr@zeta.in" in json.dumps(posts[0])
     r = client.post("/api/cron/scout", headers={"Authorization": "Bearer s"}).json()
-    assert r["slack"]["sent"] == 0 and "no new India" in posts[1]["text"]
+    assert r["digest"]["sent"] == 0 and "no new India" in posts[1]["text"]
 
 def test_cron_still_works_when_slack_fails(api, monkeypatch):
     app, client = api
@@ -494,7 +494,7 @@ def test_cron_still_works_when_slack_fails(api, monkeypatch):
     def boom(*a, **k): raise RuntimeError("Slack said 404: no_service")
     monkeypatch.setattr(digest, "post", boom)
     r = client.post("/api/cron/scout", headers={"Authorization": "Bearer s"}).json()
-    assert r["slack"]["sent"] == 0 and "no_service" in r["slack"]["error"]
+    assert r["digest"]["sent"] == 0 and "no_service" in r["digest"]["slack"]
 
 @pytest.mark.parametrize("loc,city", [
     ("Bangalore, Karnataka, India", "Bengaluru"), ("Gurgaon", "Gurugram"), ("Pune / Bengaluru", "Pune, Bengaluru"),
@@ -570,3 +570,91 @@ def test_slack_mentions_earlier_contact():
     j = {"title": "Dev", "company": "A", "region": "India", "company_book": {"emails_sent": 2, "status": "Contacted",
          "last": {"sent": "2026-12-01 10:00", "email": "hr@a.com", "job_title": "Intern"}}}
     assert "Contacted before: 2 email(s), last 2026-12-01 to hr@a.com about Intern" in digest.job_text(j)
+
+
+# ---------- email digest ----------
+
+def _india_jobs(monkeypatch, app):
+    def fake_source(get, roles, locations):
+        yield sources._job("m-1", "React Developer", "Zeta", "https://z/1", "F", "Freshers welcome. Build React apps.", "Pune, India")
+    monkeypatch.setattr(sources, "AGGREGATORS", {"f": fake_source})
+    with app.db() as c: c.execute("update jobs set stage='Closed'")
+    monkeypatch.setattr(app, "lookup_contacts", lambda jid: {"domain": "zeta.in", "contacts": [{"email": "hr@zeta.in", "kind": "hr mailbox"}]})
+
+def test_email_digest_through_gmail(api, monkeypatch):
+    app, client = api
+    import base64, email, email.header
+    monkeypatch.setenv("CRON_SECRET", "s"); monkeypatch.setenv("DIGEST_EMAIL_TO", "me@example.org")
+    monkeypatch.delenv("SLACK_WEBHOOK_URL", raising=False)
+    _india_jobs(monkeypatch, app)
+    sent = []
+    class FakeGmail:
+        def users(self): return self
+        def messages(self): return self
+        def send(self, userId, body): sent.append(body["raw"]); return self
+        def execute(self): return {}
+    monkeypatch.setattr(app, "load_token", lambda: "{}")
+    monkeypatch.setattr(app, "gmail", lambda: FakeGmail())
+    client.post("/api/config", json={"roles": ["react"], "locations": ["India"]})
+    r = client.post("/api/cron/scout", headers={"Authorization": "Bearer s"}).json()
+    assert r["digest"] == {"sent": 1, "waiting": 0, "email": "sent"}
+    msg = email.message_from_bytes(base64.urlsafe_b64decode(sent[0]))
+    subj = str(email.header.make_header(email.header.decode_header(msg["subject"])))
+    assert msg["to"] == "me@example.org" and subj.startswith("1 new India / fresher job")
+    html = [p for p in msg.walk() if p.get_content_type() == "text/html"][0].get_payload(decode=True).decode()
+    assert "React Developer" in html and "hr@zeta.in" in html and "Pune" in html and "https://z/1" in html
+    # Nothing new: no second email.
+    r = client.post("/api/cron/scout", headers={"Authorization": "Bearer s"}).json()
+    assert r["digest"]["sent"] == 0 and len(sent) == 1
+
+def test_email_digest_through_resend_and_failure_keeps_jobs(api, monkeypatch):
+    app, client = api
+    monkeypatch.setenv("APP_PASSWORD", ""); monkeypatch.setenv("DIGEST_EMAIL_TO", "me@example.org")
+    monkeypatch.delenv("SLACK_WEBHOOK_URL", raising=False)
+    monkeypatch.setattr(app, "load_token", lambda: None)
+    monkeypatch.delenv("RESEND_API_KEY", raising=False); monkeypatch.delenv("SMTP_HOST", raising=False)
+    _india_jobs(monkeypatch, app)
+    client.post("/api/config", json={"roles": ["react"], "locations": ["India"]})
+    client.post("/api/scout")
+    r = client.post("/api/digest/send")
+    assert r.status_code == 400 and "Connect Gmail" in r.json()["detail"]
+    monkeypatch.setenv("RESEND_API_KEY", "re_test")
+    calls = []
+    def fake_post(url, **kw):
+        calls.append((url, kw))
+        return httpx.Response(500 if len(calls) == 1 else 200, text="boom")
+    monkeypatch.setattr(app.httpx, "post", fake_post)
+    r = client.post("/api/digest/send")
+    assert r.status_code == 502 and "Resend said 500" in r.json()["detail"]
+    r = client.post("/api/digest/send").json()     # the job wasn't marked sent, so it goes again
+    assert r["sent"] == 1 and calls[1][1]["json"]["to"] == ["me@example.org"]
+    assert "Bearer re_test" == calls[1][1]["headers"]["Authorization"]
+
+def test_slack_token_posts_and_check(api, monkeypatch):
+    app, client = api
+    import digest
+    monkeypatch.setenv("APP_PASSWORD", "")
+    monkeypatch.delenv("SLACK_WEBHOOK_URL", raising=False); monkeypatch.delenv("DIGEST_EMAIL_TO", raising=False)
+    monkeypatch.delenv("SLACK_TOKEN", raising=False)
+    assert client.post("/api/slack/check").status_code == 400
+    monkeypatch.setenv("SLACK_TOKEN", "xoxb-1"); monkeypatch.setenv("SLACK_CHANNEL", "#jobs")
+    seen = []
+    def handler(req):
+        seen.append((str(req.url), req.headers["authorization"], json.loads(req.content or b"{}")))
+        if req.url.path.endswith("auth.test"):
+            return httpx.Response(200, json={"ok": True, "team": "NavGurukul", "user": "scout", "bot_id": "B1"})
+        return httpx.Response(200, json={"ok": False, "error": "not_in_channel"} if len(seen) == 2 else {"ok": True})
+    monkeypatch.setattr(digest.httpx, "Client", lambda **kw: RealClient(transport=httpx.MockTransport(handler)))
+    r = client.post("/api/slack/check").json()
+    assert r["ok"] and r["team"] == "NavGurukul" and r["bot"] and not r["expires"]
+    _india_jobs(monkeypatch, app)
+    client.post("/api/config", json={"roles": ["react"], "locations": ["India"]})
+    client.post("/api/scout")
+    r = client.post("/api/digest/send")
+    assert r.status_code == 502 and "invite the app" in r.json()["detail"]
+    r = client.post("/api/digest/send").json()
+    assert r["sent"] == 1 and r["slack"] == "sent"
+    url, auth, body = seen[-1]
+    assert url.endswith("chat.postMessage") and auth == "Bearer xoxb-1" and body["channel"] == "#jobs" and body["blocks"]
+    monkeypatch.setenv("SLACK_TOKEN", "xoxe.xoxp-1")
+    assert client.post("/api/slack/check").json()["expires"]
