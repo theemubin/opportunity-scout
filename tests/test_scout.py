@@ -808,3 +808,88 @@ def test_template_profile_is_written_by_ai_before_first_draft(api, monkeypatch):
     monkeypatch.setattr(writer, "call", lambda *a, **k: calls.append(1) or "x")
     app.ensure_profile(app.cfg())   # already written: the AI isn't asked again
     assert calls == []
+
+# ---------- Gmail drafts: a saved draft isn't an email sent ----------
+
+class FakeGmail:
+    """Stands in for the Gmail API: keeps drafts in a dict. Sending one from Gmail removes it from drafts."""
+    def __init__(self): self.store, self.n, self.calls = {}, 0, []
+    def users(self): return self
+    def execute(self): return self._result
+    def _ok(self, result): self._result = result; return self
+
+    class _Drafts:
+        def __init__(self, g): self.g = g
+        def create(self, userId, body):
+            self.g.n += 1; did = f"d{self.g.n}"; self.g.store[did] = body; self.g.calls.append(("create", did))
+            return self.g._ok({"id": did})
+        def update(self, userId, id, body):
+            self.g.calls.append(("update", id))
+            if id not in self.g.store:
+                err = Exception("not found"); err.resp = type("R", (), {"status": 404})()
+                raise err
+            self.g.store[id] = body
+            return self.g._ok({"id": id})
+        def list(self, userId, maxResults=100, pageToken=None):
+            return self.g._ok({"drafts": [{"id": d} for d in self.g.store]})
+
+    def drafts(self): return FakeGmail._Drafts(self)
+
+@pytest.fixture
+def gmail_api(api, monkeypatch):
+    app, client = api
+    fake = FakeGmail()
+    monkeypatch.setattr(app, "gmail", lambda interactive=True: fake)
+    monkeypatch.setattr(app, "load_token", lambda: '{"token": "x"}')
+    app.update("j1", contact="priya@acme.io", draft="Subject: react roles\n\nHi Priya,\nCan I send profiles?")
+    return app, client, fake
+
+def test_saving_a_draft_is_not_emailing(gmail_api):
+    app, client, fake = gmail_api
+    assert client.post("/api/jobs/j1/gmail").json()["ok"]
+    j = app.job("j1")
+    assert j["stage"] == "Shortlisted" and j["gmail_draft_id"] == "d1"
+    assert app.rows("select * from outreach") == []
+    assert app.row("select status from companies where domain='acme.io'") is None
+
+def test_draft_sent_from_gmail_moves_to_emailed(gmail_api):
+    app, client, fake = gmail_api
+    client.post("/api/jobs/j1/gmail")
+    assert client.post("/api/gmail/check-drafts").json() == {"checked": 1, "sent": 0}
+    assert app.job("j1")["stage"] == "Shortlisted"
+    del fake.store["d1"]                      # you pressed Send in Gmail
+    assert client.post("/api/gmail/check-drafts").json() == {"checked": 1, "sent": 1}
+    assert app.job("j1")["stage"] == "Emailed"
+    sent = app.rows("select email,how,subject from outreach")
+    assert sent == [{"email": "priya@acme.io", "how": "sent from Gmail", "subject": "react roles"}]
+    assert app.row("select status from companies where domain='acme.io'")["status"] == "Contacted"
+    assert client.post("/api/gmail/check-drafts").json() == {"checked": 0, "sent": 0}   # counted once
+
+def test_saving_again_replaces_the_draft(gmail_api):
+    app, client, fake = gmail_api
+    client.post("/api/jobs/j1/gmail"); client.post("/api/jobs/j1/gmail")
+    assert list(fake.store) == ["d1"] and fake.calls == [("create", "d1"), ("update", "d1")]
+    del fake.store["d1"]                      # sent; saving again starts a new draft
+    client.post("/api/jobs/j1/gmail")
+    assert app.job("j1")["gmail_draft_id"] == "d2"
+
+def test_old_drafts_without_an_id_are_left_alone(gmail_api):
+    app, client, fake = gmail_api
+    with app.db() as c: c.execute("update jobs set gmail_draft='2026-12-01 10:00', stage='Shortlisted' where id='j2'")
+    assert client.post("/api/gmail/check-drafts").json() == {"checked": 0, "sent": 0}
+    assert app.job("j2")["stage"] == "Shortlisted"
+
+def test_draft_check_without_gmail_does_nothing(api, monkeypatch):
+    app, client = api
+    monkeypatch.setattr(app, "load_token", lambda: None)
+    with app.db() as c: c.execute("update jobs set gmail_draft_id='d9', stage='Shortlisted' where id='j1'")
+    assert client.post("/api/gmail/check-drafts").json() == {"checked": 0, "sent": 0}
+
+def test_cron_counts_sent_drafts(gmail_api, monkeypatch):
+    app, client, fake = gmail_api
+    client.post("/api/jobs/j1/gmail"); fake.store.clear()
+    monkeypatch.setenv("CRON_SECRET", "s3")
+    monkeypatch.setattr(app, "scout", lambda: {"added": 0, "by_source": {}})
+    monkeypatch.setattr(app, "send_digest", lambda added, url: {"sent": 0})
+    r = client.post("/api/cron/scout", headers={"authorization": "Bearer s3"}).json()
+    assert r["gmail_drafts"] == {"checked": 1, "sent": 1} and app.job("j1")["stage"] == "Emailed"

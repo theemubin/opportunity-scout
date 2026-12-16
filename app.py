@@ -136,7 +136,7 @@ def migrate():
             have = {r["name"] for r in c.execute("pragma table_info(jobs)").fetchall()}
         for col in ("location", "domain", "website", "contacts", "contact_name", "mode", "note",
                     "salary", "posted", "job_type", "level", "category", "exp_min", "experience",
-                    "region", "notified", "city", "gmail_draft"):
+                    "region", "notified", "city", "gmail_draft", "gmail_draft_id"):
             if col not in have: c.execute(f"alter table jobs add column {col} text default ''")
         if "region" not in have:  # work out India / not India for jobs saved before this existed
             for r in c.execute("select id,location,description from jobs").fetchall():
@@ -670,7 +670,8 @@ def save_token(text):
     if HOSTED: set_setting("gmail_token", text)
     else: (HERE / "token.json").write_text(text)
 
-def gmail():
+def gmail(interactive=True):
+    """The Gmail API. interactive=False never opens a browser window to sign in (for checks that run by themselves)."""
     from google.oauth2.credentials import Credentials
     from google.auth.transport.requests import Request
     from google.auth.exceptions import RefreshError
@@ -684,7 +685,7 @@ def gmail():
             cr = None   # access was removed or expired: sign in again below
     if not cr or not cr.valid:
         cred = HERE / "credentials.json"
-        if not HOSTED and cred.exists():
+        if not HOSTED and cred.exists() and interactive:
             from google_auth_oauthlib.flow import InstalledAppFlow
             cr = InstalledAppFlow.from_client_secrets_file(str(cred), GMAIL_SCOPES).run_local_server(port=0)
             save_token(cr.to_json())
@@ -824,6 +825,11 @@ def cron_scout(request: Request):
     if not secret or not hmac.compare_digest(given.encode(), f"Bearer {secret}".encode()):
         raise HTTPException(401, "Wrong or missing CRON_SECRET.")
     result = scout()
+    try:   # drafts you've sent since the last run count as emailed before the digest is written
+        result["gmail_drafts"] = check_gmail_drafts()
+    except Exception as e:
+        print("draft check failed:", type(e).__name__, e)
+        result["gmail_drafts"] = {"sent": 0, "error": f"{type(e).__name__}: {e}"[:300]}
     try:
         result["digest"] = send_digest(result["added"], public_url(request))
     except Exception as e:
@@ -1195,27 +1201,82 @@ def draft(jid: str, body: Optional[dict] = None):
     update(jid, draft=text, mode=mode); return {"draft": text, "mode": mode}
 
 def save_gmail_draft(j):
-    """Puts the job's email in Gmail drafts (not sent). Returns (subject, number of attachments)."""
+    """Puts the job's email in Gmail drafts (not sent). Returns (subject, number of attachments).
+    Keeps the draft's Gmail id, so check_gmail_drafts() can tell when you've sent it. Saving the same job again
+    replaces its draft in Gmail instead of adding a second one."""
     subject, body = split_draft(j["draft"], f"{j['title']} at {j['company']}")
     files = cfg()["attachments"].get(j["mode"] or "placement", [])
     m = build_message(j["contact"], subject, body, files)
+    message = {"message": {"raw": base64.urlsafe_b64encode(m.as_bytes()).decode()}}
     try:
-        gmail().users().drafts().create(userId="me", body={"message": {"raw": base64.urlsafe_b64encode(m.as_bytes()).decode()}}).execute()
+        drafts = gmail().users().drafts()
+        saved = None
+        if j.get("gmail_draft_id"):
+            try:
+                saved = drafts.update(userId="me", id=j["gmail_draft_id"], body=message).execute()
+            except Exception as e:
+                if getattr(getattr(e, "resp", None), "status", None) != 404: raise
+                saved = None   # sent or deleted since: make a new one
+        if saved is None:
+            saved = drafts.create(userId="me", body=message).execute()
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(502, gmail_problem(e) or f"Gmail said: {e}"[:300]) from e
-    with db() as c: c.execute("update jobs set gmail_draft=? where id=?", (now(), j["id"]))
+    with db() as c:
+        c.execute("update jobs set gmail_draft=?, gmail_draft_id=? where id=?", (now(), (saved or {}).get("id") or "", j["id"]))
     return subject, len(files)
+
+def gmail_draft_ids(service):
+    """The ids of every draft now in your Gmail drafts."""
+    ids, token = set(), None
+    while True:
+        res = service.users().drafts().list(userId="me", maxResults=500, **({"pageToken": token} if token else {})).execute()
+        ids |= {d["id"] for d in res.get("drafts", []) if d.get("id")}
+        token = res.get("nextPageToken")
+        if not token: return ids
+
+def check_gmail_drafts():
+    """Moves each job whose Gmail draft has left your drafts (you sent it) to Emailed, and records the email.
+    Only drafts the app saved, with their Gmail id, are checked. Gmail shows a deleted draft the same way as a
+    sent one, so if you deleted a draft instead of sending it, move the job back by hand."""
+    waiting = rows("""select id from jobs where coalesce(gmail_draft_id,'')<>''
+                      and stage in ('Found','Shortlisted')""")
+    if not waiting or not load_token(): return {"checked": 0, "sent": 0}
+    try:
+        still_there = gmail_draft_ids(gmail(interactive=False))
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise RuntimeError(gmail_problem(e) or f"Gmail said: {e}"[:300]) from e
+    sent = 0
+    for w in waiting:
+        j = job(w["id"])
+        if j["gmail_draft_id"] in still_there: continue
+        subject, _ = split_draft(j["draft"] or "", f"{j['title']} at {j['company']}")
+        update(j["id"], stage="Emailed")
+        with db() as c: log_outreach(c, job(j["id"]), "sent from Gmail", subject)
+        sent += 1
+    return {"checked": len(waiting), "sent": sent}
 
 @app.post("/api/jobs/{jid}/gmail")
 def to_gmail(jid: str):
     j = job(jid)
     if not j["contact"] or not j["draft"]: raise HTTPException(400, "Add a contact email and a draft first.")
     subject, files = save_gmail_draft(j)
-    update(jid, stage="Emailed")
-    with db() as c: log_outreach(c, job(jid), "Gmail draft", subject)
+    # A draft isn't an email sent: the job waits in "To email" until check_gmail_drafts() sees you sent it.
+    if j["stage"] == "Found": update(jid, stage="Shortlisted")
     return {"ok": True, "attachments": files}
+
+@app.post("/api/gmail/check-drafts")
+def check_drafts():
+    """Called when the page opens: moves jobs whose Gmail draft you've sent to Emailed."""
+    try:
+        return check_gmail_drafts()
+    except HTTPException as e:
+        return {"checked": 0, "sent": 0, "error": str(e.detail)}
+    except Exception as e:
+        return {"checked": 0, "sent": 0, "error": str(e)[:300]}
 
 # ---------- company directory routes ----------
 

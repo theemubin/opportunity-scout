@@ -33,6 +33,9 @@ saved in the app's `.env` file on your computer and work straight away. The page
 2. **Find new jobs**: new openings appear under **New**.
 3. Click **Write email** on a job. In the window: find who to email, write the email with AI, read it, and
    save it to Gmail drafts (or copy it). Click **Not interested** to hide a job.
+   A saved draft waits under **To email**. Once you send it from Gmail, the job moves to **Emailed** by itself
+   the next time you open the app (or at the next scheduled run). Gmail can't tell a sent draft from a deleted
+   one, so if you delete a draft instead of sending it, move the job back by hand.
 4. To do many at once, tick several jobs and click **Find contacts and write emails**.
 5. To refer students, use the **experience** filter above the list: *Fits freshers*, *0–1 yrs*, *1–2 yrs*,
    *2–3 yrs*, *3–5 yrs*, *5+ yrs* or *not mentioned*. To stop saving senior jobs at all, set
@@ -106,7 +109,7 @@ and to consider your students. One draft per company; companies you've written t
 Not interested, are skipped; at most 8 a run. The job moves to "To email" with a "Draft in Gmail" tag.
 
 The digest has a **Drafts waiting in your Gmail** section listing every draft not yet sent (new ones marked).
-After sending one from Gmail, mark the job Emailed in the app. Turn this off, or change what the email asks
+After you send one from Gmail, the job moves to Emailed by itself. Turn this off, or change what the email asks
 for, under Settings ("Write a Gmail draft…" and "Hiring partnership email"). It needs About you filled in, an AI
 key (Gemini) and Gmail connected; Settings says which is missing.
 
@@ -153,7 +156,8 @@ Click **Companies** at the top. Every company the app learns about is kept in th
 - your own notes
 
 It grows by itself. Each contact lookup (yours, or the twice-daily Slack run) adds the company and its people,
-and each email sent (a Gmail draft, or moving a job to Emailed) is recorded. A company moves to Contacted or
+and each email sent (a Gmail draft you sent, or moving a job to Emailed) is recorded. Saving a draft alone
+doesn't count as contacting the company. A company moves to Contacted or
 In conversation as its jobs move to Emailed, Replied or Interview. Partner and Not interested are only set by
 you and are never overwritten. Add people you know (from LinkedIn, a referral, an event) under the company:
 they're offered as contacts for every future job there. When a company you've written to before posts a new

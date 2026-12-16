@@ -1041,6 +1041,17 @@
       });
     }
 
+    // Emails saved to Gmail drafts count as emailed only once they've left your drafts (you sent them).
+    async function checkSentDrafts() {
+      try {
+        const r = await api("/api/gmail/check-drafts", "POST");
+        if (r.sent) {
+          await load();
+          say(`${r.sent} email${r.sent === 1 ? "" : "s"} you sent from Gmail moved to Emailed.`);
+        }
+      } catch (e) { /* not connected or offline: the next visit tries again */ }
+    }
+
     async function toGmail() {
       await busy($("#e-gmail"), async () => {
         try {
@@ -1048,7 +1059,7 @@
           const r = await api(`/api/jobs/${encodeURIComponent(openId)}/gmail`, "POST");
           $("#email-dlg").close();
           await load();
-          say(`Saved to your Gmail drafts${r.attachments ? ` with ${r.attachments} attachment(s)` : ""}. Open Gmail to send it.`);
+          say(`Saved to your Gmail drafts${r.attachments ? ` with ${r.attachments} attachment(s)` : ""}. Open Gmail to send it. Once it's sent, the job moves to Emailed by itself.`);
         } catch (e) { say(e.message, true); }
       });
     }
@@ -1542,7 +1553,7 @@
       history.replaceState(null, "", "/");
     }
     route();
-    load();
+    load().then(checkSentDrafts);
     loadStatus();
   </script>
 </body>
