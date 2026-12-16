@@ -186,3 +186,33 @@ def write(job, mode, profile, pitch, about="", contact_name="", style_sample="",
         if better and len(problems(better, mode)) < len(issues): text = better
     if not text: raise RuntimeError(f"{provider()} returned an empty draft.")
     return text
+
+
+# ---------- "About you", written from the organisation's own website ----------
+
+PROFILE_SYSTEM = """You write the SENDER FACTS that an email assistant will use when writing outreach emails for
+this person. The assistant may use only these facts, so they must be accurate.
+
+Rules:
+- Use only facts found in the website text below and the details the person gave. Never add numbers, dates,
+  partner names, outcomes, awards or claims that the text does not state. If something isn't there, leave it out.
+- First person, from the sender: start "I'm <name>, <role> at <organisation>."
+- 90 to 160 words. Plain sentences in short paragraphs. No bullet points, no markdown, no headings, no em dashes.
+- Cover, in this order and only where the text supports it: what the organisation is and its purpose; who the
+  students are and how the programme works (for example free, residential, duration); what students learn and
+  build, naming the specific skills and tools the site names; anything the site says about hiring partners,
+  placements or internships.
+- End with one line exactly like: Sign off with: <name>, <role>, <organisation><, phone if given>
+- Keep any [bracketed placeholders] in the details exactly as written, e.g. [Your name].
+
+Return only the facts text, nothing else."""
+
+def write_profile(site_text, name, role, org, phone="", extra="", client=None):
+    details = [f"Name: {name}", f"Role: {role}", f"Organisation: {org}"]
+    if phone: details.append(f"Phone: {phone}")
+    if extra: details.append(f"Also true, from the person: {extra}")
+    prompt = "DETAILS FROM THE PERSON:\n" + "\n".join(details) + f"\n\nWEBSITE TEXT:\n{site_text}"
+    text = tidy(call(PROFILE_SYSTEM, prompt, client))
+    text = re.sub(r"^\s*[-*•]\s+", "", text, flags=re.M)
+    if not text: raise RuntimeError(f"{provider()} returned nothing.")
+    return text

@@ -79,10 +79,11 @@ DEFAULT_CFG = {
     # After each digest, write a hiring-partnership email for each new job with a confirmed address
     # (published by the company, not a guess) and save it to Gmail drafts. Nothing is sent.
     "auto_draft": True,
+    "org_website": "navgurukul.org",   # read by the AI to write "About you" when it's still the template
     "auto_draft_max": 8,       # most drafts per run
 }
 LIST_KEYS = ("roles", "locations", "boards", "greenhouse", "lever", "digest_cities")
-TEXT_KEYS = ("profile", "pitch_placement", "pitch_collaboration", "pitch_partnership", "style_sample")
+TEXT_KEYS = ("profile", "pitch_placement", "pitch_collaboration", "pitch_partnership", "style_sample", "org_website")
 
 def digest_email():
     """Where the digest is emailed: Settings, or else DIGEST_EMAIL_TO (set in Render, or saved as a key earlier)."""
@@ -475,10 +476,29 @@ def confirmed_contact(j):
     chosen = next((c for c in found if c["email"] == j.get("contact")), None)
     return chosen or (sorted(found, key=lambda c: -int(c.get("score") or 0))[0] if found else None)
 
+def profile_is_template(c):
+    return "[Your name]" in c["profile"] and "Sign off with: [Your name], [Title], NavGurukul Foundation, [phone]" in c["profile"] \
+        or not c["profile"].strip()
+
+def ensure_profile(c):
+    """If "About you" is still the template, the AI writes it once from the organisation's website
+    (Settings → org_website), keeping [Your name] and [Your role] for you to fill in. Saved for every later draft.
+    If the website can't be read, the template is used as it is."""
+    if not profile_is_template(c) or not c.get("org_website"): return c
+    try:
+        domain = contacts.domain_of(c["org_website"])
+        pages = read_org_site(domain)
+        text = "\n\n".join(f"[{url}]\n{t[:3000]}" for url, t in pages)[:16000]
+        org = "NavGurukul Foundation" if "navgurukul" in domain else domain.split(".")[0].title()
+        c = {**c, "profile": writer.write_profile(text, "[Your name]", "[Your role]", org)}
+        saved = cfg(); saved["profile"] = c["profile"]; set_setting("config", json.dumps(saved))
+    except Exception as e:
+        print("couldn't write About you from the website:", type(e).__name__, getattr(e, "detail", e))
+    return c
+
 def drafts_blocked(c):
     """Why automatic drafts can't be written right now, or ''."""
     if not c.get("auto_draft"): return "turned off in Settings"
-    if "[Your name]" in c["profile"] or not c["profile"].strip(): return "fill in Settings → About you first"
     if not (writer.ollama_running() or os.getenv("GEMINI_API_KEY") or os.getenv("OPENAI_API_KEY")):
         return "add an AI key (Gemini) first"
     if not load_token(): return "connect Gmail first"
@@ -491,6 +511,8 @@ def auto_drafts(picked):
     c = cfg()
     why = drafts_blocked(c)
     if why: return {"drafted": 0, "skipped": why}
+    if not any(confirmed_contact(j) for j in picked): return {"drafted": 0}
+    c = ensure_profile(c)
     done, errors, companies = 0, [], set()
     waiting = {r["domain"] for r in rows("""select distinct domain from jobs where coalesce(gmail_draft,'')<>''
                                             and stage in ('Found','Shortlisted') and coalesce(domain,'')<>''""")}
@@ -919,7 +941,49 @@ def status():
             "gmail": bool(load_token()) or (not HOSTED and (HERE / "credentials.json").exists()),
             "gmail_web": bool(web_client()), "hosted": HOSTED, "login": bool(app_password()),
             "slack": bool(os.getenv("SLACK_WEBHOOK_URL")), "digest": digest_targets(), "mail": mail_method(),
-            "auto_draft_blocked": drafts_blocked(c)}
+            "auto_draft_blocked": drafts_blocked(c), "profile_template": profile_is_template(c)}
+
+# ---------- "About you" written by the AI from your organisation's website ----------
+
+ORG_PAGES = re.compile(r"about|program|programme|course|curricul|learn|school|what-we-do|our-story|mission|"
+                       r"impact|students?|model|approach|hire|hiring|partner|placement|recruit", re.I)
+
+def read_org_site(domain, most=7):
+    """Visible text of the organisation's home page and its about / programme / hiring pages (robots.txt honoured)."""
+    out = []
+    with httpx.Client(headers={"User-Agent": contacts.UA}) as h:
+        site = contacts.Site(h, domain, max_pages=most, delay=0.3)
+        home = site.get(f"https://{domain}/")
+        if not home: raise HTTPException(400, f"Couldn't open https://{domain}. Check the website address.")
+        out.append((home[0], contacts.visible_text(home[1])))
+        queue = []
+        for m in re.finditer(r'<a\b[^>]*href=["\']([^"\'#]+)["\'][^>]*>(.*?)</a>', home[1], re.I | re.S):
+            url = contacts.urljoin(home[0], m.group(1)).split("?")[0].rstrip("/")
+            if (url.startswith("http") and contacts.domain_of(url) == site.domain and
+                    ORG_PAGES.search(m.group(1) + " " + re.sub(r"<[^>]+>", " ", m.group(2)))):
+                queue.append(url)
+        for url in list(dict.fromkeys(queue))[:most - 1]:
+            page = site.get(url)
+            if page: out.append((page[0], contacts.visible_text(page[1])))
+    return out
+
+@app.post("/api/profile/write")
+def profile_write(body: dict):
+    """Writes Settings → About you with the AI, from the organisation's own website, and saves it."""
+    vals = {k: str(body.get(k) or "").strip()[:300] for k in ("website", "name", "role", "org", "phone", "extra")}
+    domain = contacts.domain_of(vals["website"])
+    if not domain: raise HTTPException(422, "Add your organisation's website, e.g. navgurukul.org.")
+    if not vals["name"] or not vals["role"]: raise HTTPException(422, "Add your name and role.")
+    pages = read_org_site(domain)
+    text = "\n\n".join(f"[{url}]\n{t[:3000]}" for url, t in pages)[:16000]
+    org = vals["org"] or (row("select name from companies where domain=?", (domain,)) or {}).get("name") or domain.split(".")[0].title()
+    try:
+        profile = writer.write_profile(text, vals["name"], vals["role"], org, vals["phone"], vals["extra"])
+    except RuntimeError as e:
+        raise HTTPException(503, str(e)) from e
+    current = cfg(); current["profile"] = profile
+    set_setting("config", json.dumps(current))
+    return {"profile": profile, "pages": [u for u, _ in pages]}
 
 @app.get("/api/summary")
 def summary():

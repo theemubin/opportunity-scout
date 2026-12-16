@@ -759,11 +759,52 @@ def test_auto_drafts_need_profile_ai_and_gmail(api, monkeypatch):
     app, client = api
     monkeypatch.delenv("GEMINI_API_KEY", raising=False); monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     c = app.cfg()
-    assert "About you" in app.drafts_blocked(c)
-    c["profile"] = "I'm Asha at NavGurukul."
-    assert "AI key" in app.drafts_blocked(c)
+    assert "AI key" in app.drafts_blocked(c)   # an unfilled "About you" no longer blocks: the AI writes it
     monkeypatch.setenv("GEMINI_API_KEY", "g"); monkeypatch.setattr(app, "load_token", lambda: None)
     assert "Gmail" in app.drafts_blocked(c)
     c["auto_draft"] = False
     assert app.drafts_blocked(c) == "turned off in Settings"
     assert client.post("/api/config", json={"auto_draft": "yes"}).status_code == 422
+
+# ---------- "About you" from the website ----------
+
+def _org_site():
+    pages = {"/": '<title>NavGurukul</title><p>NavGurukul is a non-profit.</p><a href="/about">About us</a> '
+                  '<a href="/programs/software">Our programmes</a> <a href="/blog/x">Blog</a>',
+             "/about": "<p>Free residential programme for students from low-income families.</p>",
+             "/programs/software": "<p>Students learn JavaScript, React and Node by building projects.</p>"}
+    def handler(req):
+        if req.url.path == "/robots.txt": return httpx.Response(404)
+        body = pages.get(req.url.path)
+        return httpx.Response(200, text=body, headers={"content-type": "text/html"}) if body else httpx.Response(404)
+    return lambda **kw: RealClient(transport=httpx.MockTransport(handler), **{k: v for k, v in kw.items() if k == "headers"})
+
+def test_profile_written_from_website_and_saved(api, monkeypatch):
+    app, client = api
+    monkeypatch.setattr(app.httpx, "Client", _org_site())
+    seen = {}
+    def fake_call(system, prompt, client=None):
+        seen["system"], seen["prompt"] = system, prompt
+        return "I'm Asha, Partnerships Lead at NavGurukul Foundation.\n\nSign off with: Asha, Partnerships Lead, NavGurukul Foundation"
+    monkeypatch.setattr(writer, "call", fake_call)
+    assert client.post("/api/profile/write", json={"website": "", "name": "Asha", "role": "Lead"}).status_code == 422
+    r = client.post("/api/profile/write", json={"website": "navgurukul.org", "name": "Asha", "role": "Partnerships Lead",
+                                                "org": "NavGurukul Foundation"}).json()
+    assert r["profile"].startswith("I'm Asha") and len(r["pages"]) == 3 and not any("blog" in u for u in r["pages"])
+    assert "React and Node" in seen["prompt"] and "Never add numbers" in seen["system"]
+    assert client.get("/api/config").json()["profile"].startswith("I'm Asha")
+
+def test_template_profile_is_written_by_ai_before_first_draft(api, monkeypatch):
+    app, client = api
+    monkeypatch.setattr(app.httpx, "Client", _org_site())
+    monkeypatch.setattr(writer, "call", lambda s, p, client=None:
+                        "I'm [Your name], [Your role] at NavGurukul Foundation. Students learn React.\n\nSign off with: [Your name], [Your role], NavGurukul Foundation")
+    c = app.cfg()
+    assert app.profile_is_template(c)
+    c2 = app.ensure_profile(c)
+    assert "Students learn React" in c2["profile"] and "Students learn React" in app.cfg()["profile"]
+    assert not app.profile_is_template(app.cfg())
+    calls = []
+    monkeypatch.setattr(writer, "call", lambda *a, **k: calls.append(1) or "x")
+    app.ensure_profile(app.cfg())   # already written: the AI isn't asked again
+    assert calls == []

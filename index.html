@@ -555,7 +555,22 @@
     <div class="dlg-body">
       <label for="profile">About you and your organisation</label>
       <textarea id="profile"></textarea>
-      <p class="hint">Replace the [brackets]. Include your name and sign-off. The AI uses only these facts.</p>
+      <p class="hint">The AI uses only these facts in every email. Edit them freely, or let Gemini write them from your website:</p>
+      <details id="ai-profile">
+        <summary>Write this with Gemini from our website</summary>
+        <div class="row">
+          <div><label for="ap-name">Your name</label><input id="ap-name" autocomplete="name"></div>
+          <div><label for="ap-role">Your role</label><input id="ap-role" placeholder="e.g. Partnerships Lead"></div>
+        </div>
+        <div class="row">
+          <div><label for="ap-site">Organisation website</label><input id="ap-site" placeholder="navgurukul.org"></div>
+          <div><label for="ap-phone">Phone (optional)</label><input id="ap-phone" autocomplete="tel"></div>
+        </div>
+        <label for="ap-extra">Anything the website doesn't say (optional)</label>
+        <input id="ap-extra" placeholder="e.g. Our next batch graduates in March">
+        <button id="ap-write" class="secondary small" type="button">Write and save</button>
+        <p class="hint">Gemini reads your website's own pages (home, about, programmes, hiring) and writes the facts from them only. It's saved straight away; you can still edit it above. If you leave this, the first automatic draft does it for you with [Your name] to fill in.</p>
+      </details>
 
       <div class="row">
         <div>
@@ -1339,6 +1354,8 @@
         $("#digest-exp").value = c.digest_max_experience ?? 1;
         $("#digest-cities").value = (c.digest_cities || []).join("\n");
         $("#digest-email").value = c.digest_email || "";
+        $("#ap-site").value = c.org_website || "";
+        $("#ai-profile").open = !!status.profile_template;
         $("#auto-draft").checked = c.auto_draft !== false;
         $("#pitch-partnership").value = c.pitch_partnership || "";
         const blocked = status.auto_draft_blocked;
@@ -1463,6 +1480,18 @@
       });
     }
     $("#slack-now").onclick = (e) => sendDigest(e.currentTarget);
+    $("#ap-write").onclick = (e) => busy(e.currentTarget, async () => {
+      say("Reading your website and writing “About you” with the AI. This takes up to a minute…");
+      try {
+        const v = (id) => $("#" + id).value.trim();
+        const r = await api("/api/profile/write", "POST", { website: v("ap-site"), name: v("ap-name"), role: v("ap-role"),
+                                                            phone: v("ap-phone"), extra: v("ap-extra") });
+        $("#profile").value = r.profile;
+        settingsSnapshot = settingsState();
+        say(`Written from ${r.pages.length} page${r.pages.length > 1 ? "s" : ""} of your website and saved. Read it above and fix anything that's off.`);
+        loadStatus();
+      } catch (err) { say(err.message, true); }
+    });
     $("#digest-now").onclick = (e) => sendDigest(e.currentTarget);
     $("#list").onclick = async (e) => {
       const b = e.target.closest("[data-act]");
