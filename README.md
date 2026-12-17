@@ -178,6 +178,12 @@ they're offered as contacts for every future job there. When a company you've wr
 job, the email screen and the Slack digest say so. **Download companies (CSV)** gives one row per person;
 **Download all jobs (CSV)** is next to it.
 
+To write to a company that has no job open, open it under **Companies** and click **Write email**. That adds it
+under **To email** as "Partnership with <company>", with its best contact already picked, and the email that's
+written introduces your organisation and proposes working together (hiring, internships, a session) instead of
+answering a job post. From there it works like any job: save it to Gmail, and sending, replies and follow-ups are
+tracked. It isn't sent to Slack as a new job.
+
 ### 4. Gmail online (one time)
 1. In Google Cloud Console (https://console.cloud.google.com), in your project with the **Gmail API**
    enabled, create an **OAuth client ID** of type **Web application**.
@@ -269,6 +275,12 @@ public API, their terms forbid scraping, and they block it.
 
 Company boards are the highest-quality source. Most Indian startups use one of these. Open their careers
 page, and if the address is `jobs.lever.co/cred`, add `lever:cred`.
+Or let the app find them: in **Settings → Job sites**, list company websites (one per line, up to 15 at a
+time) and click **Find their careers pages**. It reads each home page and careers page, follows where they lead,
+adds any Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee board it finds, and says how many jobs
+each has open now. Click **Save** to keep them. A company that lists jobs only on its own site has no board to add.
+For Indian jobs beyond these boards, add a free Adzuna key (see the table above): it searches each role in each
+of your cities.
 
 Jobs are kept when a role matches a whole word in the title (so "react" won't match "Reactive") and the
 location matches one of yours. "Remote" only matches roles open worldwide, not "Remote, US only".

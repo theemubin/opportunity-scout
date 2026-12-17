@@ -9,7 +9,7 @@ from email.mime.base import MIMEBase
 from email import encoders
 from pathlib import Path
 from typing import Optional
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urljoin
 import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
@@ -326,6 +326,49 @@ def board_list(c):
     out = list(c.get("boards", []))
     out += [f"greenhouse:{s}" for s in c.get("greenhouse", [])] + [f"lever:{s}" for s in c.get("lever", [])]
     return list(dict.fromkeys(b.strip() for b in out if ":" in b))
+
+CAREER_LINK = re.compile(r"career|jobs?\b|join|hiring|work-with-us|open-?roles|openings|vacanc", re.I)
+
+def find_boards(client, website, max_pages=6):
+    """Finds a company's job board (Lever, Greenhouse, Ashby...) from its website, by reading the home page and
+    its careers pages and following their redirects. Returns lines like ["lever:cred"]."""
+    direct = sources.boards_in(website)
+    if direct: return direct           # they pasted the board's own address
+    domain = contacts.domain_of(website)
+    if not contacts.is_employer_domain(domain) or re.fullmatch(r"[\d.]+", domain): return []
+    queue, seen, found = [f"https://{domain}/"] + [f"https://{domain}{p}" for p in ("/careers", "/jobs", "/join-us")], set(), []
+    while queue and len(seen) < max_pages and not found:
+        url = queue.pop(0)
+        if url in seen: continue
+        seen.add(url)
+        try: r = client.get(url, timeout=12, follow_redirects=True)
+        except Exception: continue
+        found += sources.boards_in(" ".join(str(h.url) for h in r.history) + " " + str(r.url))
+        if r.status_code != 200 or "html" not in r.headers.get("content-type", "html"): continue
+        page = r.text[:1_500_000]
+        found += sources.boards_in(page)
+        if len(seen) == 1:   # careers links on the home page are tried before the usual paths
+            here = contacts.domain_of(str(r.url)) or domain
+            more = []
+            for m in re.finditer(r'<a\b[^>]*href=["\']([^"\'#]+)["\'][^>]*>(.*?)</a>', page, re.I | re.S):
+                href, label = m.group(1), re.sub(r"<[^>]+>", " ", m.group(2))
+                link = urljoin(str(r.url), href)
+                if link.startswith("http") and contacts.domain_of(link) == here and CAREER_LINK.search(href + " " + label):
+                    more.append(link.split("?")[0])
+            queue[0:0] = list(dict.fromkeys(more))[:3]
+    return list(dict.fromkeys(found))
+
+def check_board(client, board):
+    """How many jobs a board line returns now, or None if the board doesn't answer."""
+    kind, slug = board.split(":", 1)
+    failed = []
+    def get(url):
+        try:
+            r = client.get(url, timeout=20, follow_redirects=True); r.raise_for_status(); return r.json()
+        except Exception: failed.append(url); return None
+    try: n = len(list(sources.BOARDS[kind](get, slug)))
+    except Exception: return None
+    return None if failed else n
 
 def fetch_all(c, only_enabled=True):
     """Runs every job site and company board. Returns {name: {"jobs": [...], "errors": [...]}}."""
@@ -1454,6 +1497,47 @@ def edit_company(domain: str, body: dict):
     with db() as c:
         for k, v in changes.items(): c.execute(f"update companies set {k}=? where domain=?", (v, domain))
     return company_details(domain)
+
+@app.post("/api/boards/find")
+def boards_find(body: dict):
+    """Settings → Find their boards: one website per line (up to 15). Boards that answer are returned, with how
+    many jobs they have now; nothing is saved until you save Settings."""
+    sites = [s.strip() for s in re.split(r"[\n,]+", str(body.get("websites") or "")) if s.strip()]
+    if not sites: raise HTTPException(422, "Add at least one company website.")
+    if len(sites) > 15: raise HTTPException(422, "Up to 15 websites at a time.")
+    with httpx.Client(timeout=20, headers=sources.UA) as h:
+        def one(site):
+            boards = []
+            for b in find_boards(h, site):
+                n = check_board(h, b)
+                if n is not None: boards.append({"board": b, "jobs": n})
+            return {"website": site, "boards": boards}
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            return {"results": list(pool.map(one, sites))}
+
+@app.post("/api/companies/{domain}/email")
+def company_email(domain: str):
+    """Start an email to a company that has no job you're answering (Companies → Write email). It becomes an
+    entry under "To email", so finding contacts, writing, Gmail drafts, replies and follow-ups all work as for a job."""
+    co = row("select domain,name,about,status from companies where domain=?", (domain,))
+    if not co: raise HTTPException(404, "Company not found")
+    if co["status"] == "Not interested":
+        raise HTTPException(409, "This company is marked Not interested. Change its status first.")
+    jid = "co-" + re.sub(r"[^A-Za-z0-9_.-]+", "-", domain)
+    best = row("""select email,name from people where domain=? and coalesce(status,'')<>'Bounced'
+                  order by score desc, email""", (domain,)) or {}
+    name = co["name"] or domain
+    with db() as c:
+        if not c.execute("select 1 from jobs where id=?", (jid,)).fetchone():
+            c.execute("""insert into jobs(id,title,company,url,source,description,domain,website,mode,stage,
+                                          contact,contact_name,notified)
+                         values(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                      (jid, f"Partnership with {name}", name, f"https://{domain}", writer.COMPANY_SOURCE,
+                       co["about"] or "", domain, f"https://{domain}", "collaboration", "Shortlisted",
+                       best.get("email") or "", best.get("name") or "", now()))
+        else:   # writing to them again: bring it back to "To email" if you'd closed it
+            c.execute("update jobs set stage='Shortlisted' where id=? and stage in ('Found','Closed')", (jid,))
+    return job(jid)
 
 @app.post("/api/companies/{domain}/people")
 def add_person(domain: str, body: dict):

@@ -384,6 +384,28 @@ def recruitee(get, slug):
 BOARDS = {"greenhouse": greenhouse, "lever": lever, "ashby": ashby, "workable": workable,
           "smartrecruiters": smartrecruiters, "recruitee": recruitee}
 
+# How each board's address looks on a company's careers page (links, embeds, redirects).
+_BOARD_LINKS = [
+    ("greenhouse", r"greenhouse\.io/embed/job_board(?:/js)?\?for=([A-Za-z0-9_-]+)"),
+    ("greenhouse", r"(?<![\w.-])(?:boards|job-boards)\.greenhouse\.io/([A-Za-z0-9_-]+)"),
+    ("lever", r"(?<![\w.-])jobs\.lever\.co/([A-Za-z0-9_.-]+)"),
+    ("ashby", r"(?<![\w.-])jobs\.ashbyhq\.com/([A-Za-z0-9_.-]+)"),
+    ("workable", r"(?<![\w.-])apply\.workable\.com/([A-Za-z0-9_-]+)"),
+    ("smartrecruiters", r"(?<![\w.-])(?:jobs|careers)\.smartrecruiters\.com/([A-Za-z0-9_-]+)"),
+    ("recruitee", r"(?<![\w.-])([a-z0-9][a-z0-9-]*)\.recruitee\.com"),
+]
+_NOT_SLUG = {"embed", "api", "v0", "v1", "j", "jobs", "job_board", "widget", "careers", "www", "static", "assets",
+             "app", "help", "blog", "favicon.ico", "robots.txt"}
+
+def boards_in(text):
+    """Board lines like "lever:cred" for every job board linked from a page (or written in an address)."""
+    out = []
+    for kind, rx in _BOARD_LINKS:
+        for m in re.finditer(rx, text or "", re.I):
+            slug = m.group(1).strip(".")
+            if slug and slug.lower() not in _NOT_SLUG: out.append(f"{kind}:{slug}")
+    return list(dict.fromkeys(out))
+
 # ---------- matching ----------
 
 def recent(posted, max_days):
