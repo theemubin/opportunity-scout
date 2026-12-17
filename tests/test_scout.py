@@ -967,3 +967,39 @@ def test_follow_up_days_setting(api):
         c.execute("insert into outreach(id,domain,email,job_id,sent) values('o1','acme.io','a@acme.io','j2','2026-01-01 10:00')")
     client.post("/api/config", json={"follow_up_days": 0})
     assert not [x for x in client.get("/api/jobs").json() if x["id"] == "j2"][0]["follow_up"]
+
+
+# ---------- emailing a company with no open job ----------
+
+def test_write_email_to_company_without_a_job(api):
+    app, client = api
+    with app.db() as c:
+        c.execute("insert into companies(domain,data,name,about,status) values(?,?,?,?,?)",
+                  ("zeta.in", "{}", "Zeta", "Builds tools for rural clinics", "New"))
+        for email, score, status in (("hr@zeta.in", 60, ""), ("ceo@zeta.in", 90, "Bounced"), ("ops@zeta.in", 40, "")):
+            c.execute("insert into people(email,domain,score,status) values(?,?,?,?)", (email, "zeta.in", score, status))
+    j = client.post("/api/companies/zeta.in/email").json()
+    assert j["id"] == "co-zeta.in" and j["stage"] == "Shortlisted" and j["mode"] == "collaboration"
+    assert j["source"] == writer.COMPANY_SOURCE and j["description"] == "Builds tools for rural clinics"
+    assert j["contact"] == "hr@zeta.in", "best person who hasn't bounced"
+    assert j["notified"], "kept out of the new-jobs digest"
+    assert "co-zeta.in" in {x["id"] for x in client.get("/api/jobs").json()}
+
+    client.post("/api/jobs/co-zeta.in", json={"stage": "Closed"})
+    again = client.post("/api/companies/zeta.in/email").json()
+    assert again["stage"] == "Shortlisted", "writing again brings it back"
+    with app.db() as c:
+        assert c.execute("select count(*) n from jobs where domain='zeta.in'").fetchone()["n"] == 1
+
+    assert client.post("/api/companies/nope.io/email").status_code == 404
+    with app.db() as c: c.execute("update companies set status='Not interested' where domain='zeta.in'")
+    assert client.post("/api/companies/zeta.in/email").status_code == 409
+
+def test_prompt_for_company_without_a_job():
+    job = {"title": "Partnership with Zeta", "company": "Zeta", "source": writer.COMPANY_SOURCE,
+           "description": "Builds tools for rural clinics", "domain": "zeta.in"}
+    p = writer.build_prompt(job, "collaboration", "facts", "pitch")
+    assert "no open role" in p and "rural clinics" in p and "zeta.in" in p
+    assert "ROLE:" not in p and "Job post" not in p and "Where we saw" not in p
+    normal = writer.build_prompt({"title": "SDE", "company": "Acme", "source": "Himalayas"}, "collaboration", "f", "p")
+    assert "ROLE: SDE" in normal and "no open role" not in normal

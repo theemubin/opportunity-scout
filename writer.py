@@ -67,21 +67,32 @@ PARTNERSHIP = """Goal: a first email to start a hiring partnership. In this orde
    or similar ones? Offer one easy next step (for example: share 3 profiles, or a 15-minute call).
 Keep it warm and specific. It is about working together over time, with this role as the reason to start."""
 
+# A "job" made from your company list (Companies → Write email) has no open role behind it.
+COMPANY_SOURCE = "Your company list"
+
+INTRO = """Goal: a first email to a company that has no open role we are answering. Introduce our organisation and
+propose working together (a hiring partnership, internships, mentoring or a guest session; pick what fits the
+sender facts). Open with one concrete thing about the company from its website (given below), in your own words,
+and why that makes our students a good fit for them. Don't mention a job opening and don't suggest they are hiring.
+Make one small ask."""
+
 def build_prompt(job, mode, profile, pitch, about="", contact_name="", style_sample="", note=""):
+    no_role = job.get("source") == COMPANY_SOURCE
+    if no_role: about = about or job.get("description") or ""
     greet = f"Address them by first name: {contact_name.split()[0]}." if contact_name else \
         "You don't know the reader's name: open with 'Hi there,' or 'Hi <Company> team,'."
     parts = [
-        {"placement": PLACEMENT, "collaboration": COLLAB, "partnership": PARTNERSHIP}.get(mode, PLACEMENT),
+        INTRO if no_role else {"placement": PLACEMENT, "collaboration": COLLAB, "partnership": PARTNERSHIP}.get(mode, PLACEMENT),
         f"\nSENDER FACTS (the only facts you may use about the sender):\n{profile.strip()}",
         f"\nWHAT WE'RE OFFERING IN THIS EMAIL:\n{pitch.strip()}" if pitch.strip() else "",
         f"\nRECIPIENT: {greet}",
         f"\nCOMPANY: {job.get('company') or 'unknown'}",
         f"About the company (from their website): {about}" if about else "",
-        f"\nROLE: {job.get('title')}" + (f" ({job.get('location')})" if job.get("location") else ""),
+        "" if no_role else f"\nROLE: {job.get('title')}" + (f" ({job.get('location')})" if job.get("location") else ""),
         f"Where we saw the role: {job['source']}" + (f" ({job['url']})" if job.get("url") else "")
-        if mode == "partnership" and job.get("source") else "",
-        f"Their website: {job['domain']}" if mode == "partnership" and job.get("domain") else "",
-        f"Job post (excerpt):\n{(job.get('description') or '')[:2500]}",
+        if mode == "partnership" and job.get("source") and not no_role else "",
+        f"Their website: {job['domain']}" if (mode == "partnership" or no_role) and job.get("domain") else "",
+        "" if no_role else f"Job post (excerpt):\n{(job.get('description') or '')[:2500]}",
         f"\nEXTRA NOTE FROM THE SENDER, weave it in naturally: {note}" if note else "",
         f"\nHere is an email the sender wrote themselves. Match its tone, rhythm and sign-off style, "
         f"but not its content:\n---\n{style_sample.strip()}\n---" if style_sample.strip() else "",

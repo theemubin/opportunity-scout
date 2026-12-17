@@ -178,6 +178,12 @@ they're offered as contacts for every future job there. When a company you've wr
 job, the email screen and the Slack digest say so. **Download companies (CSV)** gives one row per person;
 **Download all jobs (CSV)** is next to it.
 
+To write to a company that has no job open, open it under **Companies** and click **Write email**. That adds it
+under **To email** as "Partnership with <company>", with its best contact already picked, and the email that's
+written introduces your organisation and proposes working together (hiring, internships, a session) instead of
+answering a job post. From there it works like any job: save it to Gmail, and sending, replies and follow-ups are
+tracked. It isn't sent to Slack as a new job.
+
 ### 4. Gmail online (one time)
 1. In Google Cloud Console (https://console.cloud.google.com), in your project with the **Gmail API**
    enabled, create an **OAuth client ID** of type **Web application**.
