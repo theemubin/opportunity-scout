@@ -41,6 +41,20 @@ saved in the app's `.env` file on your computer and work straight away. The page
    *2–3 yrs*, *3–5 yrs*, *5+ yrs* or *not mentioned*. To stop saving senior jobs at all, set
    **Skip jobs asking for more than … years** in Settings (jobs that don't say are always kept).
 
+### Replies, bounces and follow-ups
+For an email you sent from a draft the app saved, the app looks at the same Gmail thread when you open it and at
+each scheduled run:
+- someone wrote back → the job moves to **Replied** and the company to *In conversation*;
+- the mail system said it couldn't deliver it → the job is tagged **Bounced** and the address is marked Bounced,
+  so it isn't offered as a good contact again;
+- no reply after 5 days → the job is tagged **Follow up**, and the home page counts follow-ups due. Click
+  **Followed up** once you've written again. Change the number of days in Settings (0 turns it off).
+
+It reads only who wrote each message, when, and its Gmail labels, never what an email says (Gmail's
+*metadata* permission). If you connected Gmail before this was added, connect it again once and allow every box
+Google shows; until then everything else keeps working and you mark replies by hand. Emails you sent outside
+the app's drafts, or marked Emailed by hand, aren't checked.
+
 ### Gmail drafts (one time)
 1. In Google Cloud Console create a project, enable the **Gmail API**, and create an
    **OAuth client ID** of type *Desktop app*.

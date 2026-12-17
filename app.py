@@ -63,6 +63,7 @@ DEFAULT_CFG = {
     "digest_size": 15,           # Slack digest: most jobs in one message
     "digest_cities": [],         # Slack digest: only office jobs in these cities (empty = all of India)
     "digest_email": "",          # where the daily digest is emailed (several: separated by commas)
+    "follow_up_days": 5,         # an email with no reply after this many days shows "Follow up" (0 = off)
     "profile": ("I'm [Your name], [your role] at NavGurukul Foundation, a non-profit that trains young people "
                 "from underserved communities as software engineers through a free, residential programme. "
                 "Our students build real projects in [React / Node / Python].\n"
@@ -136,7 +137,8 @@ def migrate():
             have = {r["name"] for r in c.execute("pragma table_info(jobs)").fetchall()}
         for col in ("location", "domain", "website", "contacts", "contact_name", "mode", "note",
                     "salary", "posted", "job_type", "level", "category", "exp_min", "experience",
-                    "region", "notified", "city", "gmail_draft", "gmail_draft_id"):
+                    "region", "notified", "city", "gmail_draft", "gmail_draft_id", "gmail_thread_id",
+                    "bounced", "followed_up"):
             if col not in have: c.execute(f"alter table jobs add column {col} text default ''")
         if "region" not in have:  # work out India / not India for jobs saved before this existed
             for r in c.execute("select id,location,description from jobs").fetchall():
@@ -651,7 +653,11 @@ def lookup_contacts(jid, refresh=False):
 #    a browser window, and the sign-in is kept in token.json.
 #  - Online: GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET (a "Web application" OAuth client). You click
 #    Connect Gmail, Google sends you back to /auth/gmail/callback, and the sign-in is kept in the database.
-GMAIL_SCOPES = ["https://www.googleapis.com/auth/gmail.compose"]
+# compose: save drafts and send the digest. metadata: see who wrote in a thread (sender, date, labels) to notice
+# replies and bounces. It can't read what an email says.
+GMAIL_COMPOSE = "https://www.googleapis.com/auth/gmail.compose"
+GMAIL_METADATA = "https://www.googleapis.com/auth/gmail.metadata"
+GMAIL_SCOPES = [GMAIL_COMPOSE, GMAIL_METADATA]
 os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
 
 def web_client():
@@ -677,7 +683,9 @@ def gmail(interactive=True):
     from google.auth.exceptions import RefreshError
     from googleapiclient.discovery import build
     saved = load_token()
-    cr = Credentials.from_authorized_user_info(json.loads(saved), GMAIL_SCOPES) if saved else None
+    info = json.loads(saved) if saved else None
+    # A sign-in keeps the permissions it was given; asking for more here would make Google refuse to renew it.
+    cr = Credentials.from_authorized_user_info(info, info.get("scopes") or GMAIL_SCOPES) if info else None
     if cr and cr.expired and cr.refresh_token:
         try:
             cr.refresh(Request()); save_token(cr.to_json())
@@ -830,6 +838,11 @@ def cron_scout(request: Request):
     except Exception as e:
         print("draft check failed:", type(e).__name__, e)
         result["gmail_drafts"] = {"sent": 0, "error": f"{type(e).__name__}: {e}"[:300]}
+    try:
+        result["gmail_replies"] = check_gmail_replies()
+    except Exception as e:
+        print("reply check failed:", type(e).__name__, e)
+        result["gmail_replies"] = {"replied": 0, "error": f"{type(e).__name__}: {e}"[:300]}
     try:
         result["digest"] = send_digest(result["added"], public_url(request))
     except Exception as e:
@@ -1003,6 +1016,8 @@ def summary():
             "drafts": one("select count(*) as n from jobs where coalesce(gmail_draft,'')<>'' and stage in ('Found','Shortlisted')"),
             "companies": one("select count(*) as n from companies"), "people": one("select count(*) as n from people"),
             "emails_sent": one("select count(*) as n from outreach"),
+            "follow_ups": follow_ups_count(c),
+            "gmail_replies": can_see_replies(),
             "last_scout": setting("last_scout") or "", "last_digest": setting("last_digest") or "",
             "digest_to": digest_email(), "auto_draft": bool(c.get("auto_draft")) and not drafts_blocked(c)}
 
@@ -1010,11 +1025,15 @@ def summary():
 def jobs():
     found = rows("""select id,title,company,url,source,stage,contact,contact_name,draft,location,
                     domain,contacts,mode,note,salary,posted,job_type,level,category,exp_min,experience,region,
-                    city,notified,gmail_draft from jobs
+                    city,notified,gmail_draft,bounced,followed_up from jobs
                     order by coalesce(nullif(posted,''), substr(cast(created as text),1,10)) desc, created desc""")
+    sent_on, days = emailed_on(), cfg().get("follow_up_days", 5)
     out = []
     for r in found:
-        d = dict(r); d["contacts"] = json.loads(d["contacts"] or "[]"); out.append(d)
+        d = dict(r); d["contacts"] = json.loads(d["contacts"] or "[]")
+        d["emailed_on"] = sent_on.get(d["id"], "")
+        d["follow_up"] = follow_up_due(d, d["emailed_on"], days)
+        out.append(d)
     return out
 
 @app.get("/api/jobs/export.csv")
@@ -1125,6 +1144,10 @@ def set_cfg(body: dict):
             if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 365:
                 raise HTTPException(422, "max_age_days must be a whole number from 0 to 365.")
             current[k] = v
+        elif k == "follow_up_days":
+            if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 60:
+                raise HTTPException(422, "follow_up_days must be a whole number from 0 to 60.")
+            current[k] = v
         elif k == "auto_draft":
             if not isinstance(v, bool): raise HTTPException(422, "auto_draft must be true or false.")
             current[k] = v
@@ -1223,8 +1246,10 @@ def save_gmail_draft(j):
         raise
     except Exception as e:
         raise HTTPException(502, gmail_problem(e) or f"Gmail said: {e}"[:300]) from e
+    thread = ((saved or {}).get("message") or {}).get("threadId") or ""
     with db() as c:
-        c.execute("update jobs set gmail_draft=?, gmail_draft_id=? where id=?", (now(), (saved or {}).get("id") or "", j["id"]))
+        c.execute("update jobs set gmail_draft=?, gmail_draft_id=?, gmail_thread_id=? where id=?",
+                  (now(), (saved or {}).get("id") or "", thread, j["id"]))
     return subject, len(files)
 
 def gmail_draft_ids(service):
@@ -1259,6 +1284,81 @@ def check_gmail_drafts():
         sent += 1
     return {"checked": len(waiting), "sent": sent}
 
+def can_see_replies():
+    """True when the Gmail sign-in includes permission to see who wrote in a thread."""
+    try: scopes = json.loads(load_token() or "{}").get("scopes") or []
+    except ValueError: return False
+    return GMAIL_METADATA in scopes
+
+BOUNCE_SENDERS = ("mailer-daemon@", "postmaster@")
+REPLY_CHECK_DAYS, REPLY_CHECK_MAX = 60, 100
+
+def check_gmail_replies():
+    """For emails sent from the app's Gmail drafts in the last 60 days: if someone wrote back in the same Gmail
+    thread, the job moves to Replied. If the mail system said it couldn't deliver it, the job and the address are
+    marked bounced. Reads only the sender, date and labels of each message, never what it says."""
+    if not load_token(): return {"replied": 0, "bounced": 0}
+    if not can_see_replies(): return {"replied": 0, "bounced": 0, "needs_reconnect": True}
+    since = time.strftime("%Y-%m-%d", time.localtime(time.time() - REPLY_CHECK_DAYS * 86400))
+    emailed = rows("""select j.id, j.gmail_thread_id from jobs j where j.stage='Emailed'
+                      and coalesce(j.gmail_thread_id,'')<>'' and coalesce(j.bounced,'')=''
+                      and exists (select 1 from outreach o where o.job_id=j.id and o.sent>=?)""", (since,))
+    if not emailed: return {"replied": 0, "bounced": 0}
+    service = gmail(interactive=False)
+    replied = bounced = 0
+    for e in emailed[:REPLY_CHECK_MAX]:
+        try:
+            thread = service.users().threads().get(userId="me", id=e["gmail_thread_id"], format="metadata",
+                                                   metadataHeaders=["From"]).execute()
+        except Exception as err:
+            status = getattr(getattr(err, "resp", None), "status", None)
+            if status == 404: continue           # thread deleted
+            if status == 403: return {"replied": replied, "bounced": bounced, "needs_reconnect": True}
+            raise RuntimeError(gmail_problem(err) or f"Gmail said: {err}"[:300]) from err
+        theirs = []
+        for m in thread.get("messages", []):
+            labels = set(m.get("labelIds") or [])
+            if labels & {"SENT", "DRAFT"}: continue
+            sender = next((h.get("value", "") for h in (m.get("payload") or {}).get("headers", [])
+                           if h.get("name", "").lower() == "from"), "").lower()
+            theirs.append(sender)
+        if not theirs: continue
+        j = job(e["id"])
+        if all(any(b in s for b in BOUNCE_SENDERS) for s in theirs):
+            with db() as c:
+                c.execute("update jobs set bounced=? where id=?", (now(), j["id"]))
+                c.execute("update people set status='Bounced' where email=?", ((j["contact"] or "").lower(),))
+            bounced += 1
+        else:
+            update(j["id"], stage="Replied")
+            with db() as c: advance_company(c, j["domain"], "Replied")
+            replied += 1
+    return {"replied": replied, "bounced": bounced}
+
+def follow_ups_count(c):
+    sent_on = emailed_on()
+    return sum(1 for r in rows("select id,stage,bounced,followed_up from jobs where stage='Emailed'")
+               if follow_up_due(r, sent_on.get(r["id"], ""), c.get("follow_up_days", 5)))
+
+def emailed_on():
+    """{job id: the date of the first email sent for it}."""
+    out = {}
+    for r in rows("select job_id, min(sent) as first from outreach group by job_id"):
+        out[r["job_id"]] = (r["first"] or "")[:10]
+    return out
+
+def follow_up_due(j, first_sent, days):
+    """An email sent `days` or more ago with no reply, no bounce and no follow-up yet."""
+    if not days or j.get("stage") != "Emailed" or j.get("bounced") or j.get("followed_up") or not first_sent: return False
+    return first_sent <= time.strftime("%Y-%m-%d", time.localtime(time.time() - days * 86400))
+
+@app.post("/api/jobs/{jid}/followed-up")
+def followed_up(jid: str):
+    """You sent a follow-up (or decided not to): stop showing Follow up for this job."""
+    job(jid)
+    with db() as c: c.execute("update jobs set followed_up=? where id=?", (now(), jid))
+    return job(jid)
+
 @app.post("/api/jobs/{jid}/gmail")
 def to_gmail(jid: str):
     j = job(jid)
@@ -1270,13 +1370,17 @@ def to_gmail(jid: str):
 
 @app.post("/api/gmail/check-drafts")
 def check_drafts():
-    """Called when the page opens: moves jobs whose Gmail draft you've sent to Emailed."""
-    try:
-        return check_gmail_drafts()
-    except HTTPException as e:
-        return {"checked": 0, "sent": 0, "error": str(e.detail)}
-    except Exception as e:
-        return {"checked": 0, "sent": 0, "error": str(e)[:300]}
+    """Called when the page opens: moves jobs whose Gmail draft you've sent to Emailed, then notices replies
+    and bounces."""
+    out = {"checked": 0, "sent": 0}
+    for check in (check_gmail_drafts, check_gmail_replies):
+        try:
+            out.update(check())
+        except HTTPException as e:
+            out["error"] = str(e.detail); break
+        except Exception as e:
+            out["error"] = str(e)[:300]; break
+    return out
 
 # ---------- company directory routes ----------
 

@@ -813,7 +813,7 @@ def test_template_profile_is_written_by_ai_before_first_draft(api, monkeypatch):
 
 class FakeGmail:
     """Stands in for the Gmail API: keeps drafts in a dict. Sending one from Gmail removes it from drafts."""
-    def __init__(self): self.store, self.n, self.calls = {}, 0, []
+    def __init__(self): self.store, self.n, self.calls, self.threads_seen = {}, 0, [], {}
     def users(self): return self
     def execute(self): return self._result
     def _ok(self, result): self._result = result; return self
@@ -822,7 +822,7 @@ class FakeGmail:
         def __init__(self, g): self.g = g
         def create(self, userId, body):
             self.g.n += 1; did = f"d{self.g.n}"; self.g.store[did] = body; self.g.calls.append(("create", did))
-            return self.g._ok({"id": did})
+            return self.g._ok({"id": did, "message": {"id": f"m{self.g.n}", "threadId": f"t{self.g.n}"}})
         def update(self, userId, id, body):
             self.g.calls.append(("update", id))
             if id not in self.g.store:
@@ -835,12 +835,26 @@ class FakeGmail:
 
     def drafts(self): return FakeGmail._Drafts(self)
 
+    class _Threads:
+        def __init__(self, g): self.g = g
+        def get(self, userId, id, format="full", metadataHeaders=None):
+            assert format == "metadata"        # the app never asks for what an email says
+            msgs = [{"labelIds": labels, "payload": {"headers": [{"name": "From", "value": sender}]}}
+                    for sender, labels in self.g.threads_seen.get(id, [])]
+            return self.g._ok({"id": id, "messages": msgs})
+
+    def threads(self): return FakeGmail._Threads(self)
+
+def drafts_result(client):
+    r = client.post("/api/gmail/check-drafts").json()
+    return {k: r[k] for k in ("checked", "sent")}
+
 @pytest.fixture
 def gmail_api(api, monkeypatch):
     app, client = api
     fake = FakeGmail()
     monkeypatch.setattr(app, "gmail", lambda interactive=True: fake)
-    monkeypatch.setattr(app, "load_token", lambda: '{"token": "x"}')
+    monkeypatch.setattr(app, "load_token", lambda: json.dumps({"token": "x", "scopes": app.GMAIL_SCOPES}))
     app.update("j1", contact="priya@acme.io", draft="Subject: react roles\n\nHi Priya,\nCan I send profiles?")
     return app, client, fake
 
@@ -855,15 +869,15 @@ def test_saving_a_draft_is_not_emailing(gmail_api):
 def test_draft_sent_from_gmail_moves_to_emailed(gmail_api):
     app, client, fake = gmail_api
     client.post("/api/jobs/j1/gmail")
-    assert client.post("/api/gmail/check-drafts").json() == {"checked": 1, "sent": 0}
+    assert drafts_result(client) == {"checked": 1, "sent": 0}
     assert app.job("j1")["stage"] == "Shortlisted"
     del fake.store["d1"]                      # you pressed Send in Gmail
-    assert client.post("/api/gmail/check-drafts").json() == {"checked": 1, "sent": 1}
+    assert drafts_result(client) == {"checked": 1, "sent": 1}
     assert app.job("j1")["stage"] == "Emailed"
     sent = app.rows("select email,how,subject from outreach")
     assert sent == [{"email": "priya@acme.io", "how": "sent from Gmail", "subject": "react roles"}]
     assert app.row("select status from companies where domain='acme.io'")["status"] == "Contacted"
-    assert client.post("/api/gmail/check-drafts").json() == {"checked": 0, "sent": 0}   # counted once
+    assert drafts_result(client) == {"checked": 0, "sent": 0}   # counted once
 
 def test_saving_again_replaces_the_draft(gmail_api):
     app, client, fake = gmail_api
@@ -876,14 +890,14 @@ def test_saving_again_replaces_the_draft(gmail_api):
 def test_old_drafts_without_an_id_are_left_alone(gmail_api):
     app, client, fake = gmail_api
     with app.db() as c: c.execute("update jobs set gmail_draft='2026-12-01 10:00', stage='Shortlisted' where id='j2'")
-    assert client.post("/api/gmail/check-drafts").json() == {"checked": 0, "sent": 0}
+    assert drafts_result(client) == {"checked": 0, "sent": 0}
     assert app.job("j2")["stage"] == "Shortlisted"
 
 def test_draft_check_without_gmail_does_nothing(api, monkeypatch):
     app, client = api
     monkeypatch.setattr(app, "load_token", lambda: None)
     with app.db() as c: c.execute("update jobs set gmail_draft_id='d9', stage='Shortlisted' where id='j1'")
-    assert client.post("/api/gmail/check-drafts").json() == {"checked": 0, "sent": 0}
+    assert drafts_result(client) == {"checked": 0, "sent": 0}
 
 def test_cron_counts_sent_drafts(gmail_api, monkeypatch):
     app, client, fake = gmail_api
@@ -893,3 +907,63 @@ def test_cron_counts_sent_drafts(gmail_api, monkeypatch):
     monkeypatch.setattr(app, "send_digest", lambda added, url: {"sent": 0})
     r = client.post("/api/cron/scout", headers={"authorization": "Bearer s3"}).json()
     assert r["gmail_drafts"] == {"checked": 1, "sent": 1} and app.job("j1")["stage"] == "Emailed"
+
+
+# ---------- replies, bounces and follow-ups ----------
+
+def sent_draft(app, client, fake):
+    client.post("/api/jobs/j1/gmail"); fake.store.clear()
+    client.post("/api/gmail/check-drafts")
+    assert app.job("j1")["stage"] == "Emailed"
+    return app.job("j1")["gmail_thread_id"]
+
+def test_reply_in_the_thread_moves_to_replied(gmail_api):
+    app, client, fake = gmail_api
+    t = sent_draft(app, client, fake)
+    fake.threads_seen[t] = [("Me <me@navgurukul.org>", ["SENT"])]
+    assert client.post("/api/gmail/check-drafts").json()["replied"] == 0
+    fake.threads_seen[t].append(("Priya <priya@acme.io>", ["INBOX", "UNREAD"]))
+    assert client.post("/api/gmail/check-drafts").json()["replied"] == 1
+    assert app.job("j1")["stage"] == "Replied"
+    assert app.row("select status from companies where domain='acme.io'")["status"] == "In conversation"
+
+def test_bounce_is_marked_not_a_reply(gmail_api):
+    app, client, fake = gmail_api
+    t = sent_draft(app, client, fake)
+    fake.threads_seen[t] = [("me@navgurukul.org", ["SENT"]),
+                            ("Mail Delivery Subsystem <mailer-daemon@googlemail.com>", ["INBOX"])]
+    r = client.post("/api/gmail/check-drafts").json()
+    assert r["bounced"] == 1 and r["replied"] == 0
+    j = app.job("j1")
+    assert j["stage"] == "Emailed" and j["bounced"]
+    assert app.row("select status from people where email='priya@acme.io'")["status"] == "Bounced"
+    assert not [x for x in client.get("/api/jobs").json() if x["id"] == "j1"][0]["follow_up"]
+
+def test_old_sign_in_asks_to_reconnect_and_keeps_working(gmail_api, monkeypatch):
+    app, client, fake = gmail_api
+    monkeypatch.setattr(app, "load_token", lambda: json.dumps({"token": "x", "scopes": [app.GMAIL_COMPOSE]}))
+    client.post("/api/jobs/j1/gmail"); fake.store.clear()
+    r = client.post("/api/gmail/check-drafts").json()
+    assert r["sent"] == 1 and r["needs_reconnect"] and app.job("j1")["stage"] == "Emailed"
+    assert client.get("/api/summary").json()["gmail_replies"] is False
+
+def test_follow_up_due_after_the_set_days(gmail_api):
+    app, client, fake = gmail_api
+    sent_draft(app, client, fake)
+    j1 = lambda: [x for x in client.get("/api/jobs").json() if x["id"] == "j1"][0]
+    assert not j1()["follow_up"]                       # sent today
+    with app.db() as c: c.execute("update outreach set sent='2026-01-01 10:00' where job_id='j1'")
+    assert j1()["follow_up"] and j1()["emailed_on"] == "2026-01-01"
+    assert client.get("/api/summary").json()["follow_ups"] == 1
+    client.post("/api/jobs/j1/followed-up")
+    assert not j1()["follow_up"] and client.get("/api/summary").json()["follow_ups"] == 0
+
+def test_follow_up_days_setting(api):
+    app, client = api
+    assert client.post("/api/config", json={"follow_up_days": 7}).json()["follow_up_days"] == 7
+    assert client.post("/api/config", json={"follow_up_days": 99}).status_code == 422
+    with app.db() as c:
+        c.execute("update jobs set stage='Emailed', contact='a@acme.io' where id='j2'")
+        c.execute("insert into outreach(id,domain,email,job_id,sent) values('o1','acme.io','a@acme.io','j2','2026-01-01 10:00')")
+    client.post("/api/config", json={"follow_up_days": 0})
+    assert not [x for x in client.get("/api/jobs").json() if x["id"] == "j2"][0]["follow_up"]
