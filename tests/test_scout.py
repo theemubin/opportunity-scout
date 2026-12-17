@@ -808,3 +808,255 @@ def test_template_profile_is_written_by_ai_before_first_draft(api, monkeypatch):
     monkeypatch.setattr(writer, "call", lambda *a, **k: calls.append(1) or "x")
     app.ensure_profile(app.cfg())   # already written: the AI isn't asked again
     assert calls == []
+
+# ---------- Gmail drafts: a saved draft isn't an email sent ----------
+
+class FakeGmail:
+    """Stands in for the Gmail API: keeps drafts in a dict. Sending one from Gmail removes it from drafts."""
+    def __init__(self): self.store, self.n, self.calls, self.threads_seen = {}, 0, [], {}
+    def users(self): return self
+    def execute(self): return self._result
+    def _ok(self, result): self._result = result; return self
+
+    class _Drafts:
+        def __init__(self, g): self.g = g
+        def create(self, userId, body):
+            self.g.n += 1; did = f"d{self.g.n}"; self.g.store[did] = body; self.g.calls.append(("create", did))
+            return self.g._ok({"id": did, "message": {"id": f"m{self.g.n}", "threadId": f"t{self.g.n}"}})
+        def update(self, userId, id, body):
+            self.g.calls.append(("update", id))
+            if id not in self.g.store:
+                err = Exception("not found"); err.resp = type("R", (), {"status": 404})()
+                raise err
+            self.g.store[id] = body
+            return self.g._ok({"id": id})
+        def list(self, userId, maxResults=100, pageToken=None):
+            return self.g._ok({"drafts": [{"id": d} for d in self.g.store]})
+
+    def drafts(self): return FakeGmail._Drafts(self)
+
+    class _Threads:
+        def __init__(self, g): self.g = g
+        def get(self, userId, id, format="full", metadataHeaders=None):
+            assert format == "metadata"        # the app never asks for what an email says
+            msgs = [{"labelIds": labels, "payload": {"headers": [{"name": "From", "value": sender}]}}
+                    for sender, labels in self.g.threads_seen.get(id, [])]
+            return self.g._ok({"id": id, "messages": msgs})
+
+    def threads(self): return FakeGmail._Threads(self)
+
+def drafts_result(client):
+    r = client.post("/api/gmail/check-drafts").json()
+    return {k: r[k] for k in ("checked", "sent")}
+
+@pytest.fixture
+def gmail_api(api, monkeypatch):
+    app, client = api
+    fake = FakeGmail()
+    monkeypatch.setattr(app, "gmail", lambda interactive=True: fake)
+    monkeypatch.setattr(app, "load_token", lambda: json.dumps({"token": "x", "scopes": app.GMAIL_SCOPES}))
+    app.update("j1", contact="priya@acme.io", draft="Subject: react roles\n\nHi Priya,\nCan I send profiles?")
+    return app, client, fake
+
+def test_saving_a_draft_is_not_emailing(gmail_api):
+    app, client, fake = gmail_api
+    assert client.post("/api/jobs/j1/gmail").json()["ok"]
+    j = app.job("j1")
+    assert j["stage"] == "Shortlisted" and j["gmail_draft_id"] == "d1"
+    assert app.rows("select * from outreach") == []
+    assert app.row("select status from companies where domain='acme.io'") is None
+
+def test_draft_sent_from_gmail_moves_to_emailed(gmail_api):
+    app, client, fake = gmail_api
+    client.post("/api/jobs/j1/gmail")
+    assert drafts_result(client) == {"checked": 1, "sent": 0}
+    assert app.job("j1")["stage"] == "Shortlisted"
+    del fake.store["d1"]                      # you pressed Send in Gmail
+    assert drafts_result(client) == {"checked": 1, "sent": 1}
+    assert app.job("j1")["stage"] == "Emailed"
+    sent = app.rows("select email,how,subject from outreach")
+    assert sent == [{"email": "priya@acme.io", "how": "sent from Gmail", "subject": "react roles"}]
+    assert app.row("select status from companies where domain='acme.io'")["status"] == "Contacted"
+    assert drafts_result(client) == {"checked": 0, "sent": 0}   # counted once
+
+def test_saving_again_replaces_the_draft(gmail_api):
+    app, client, fake = gmail_api
+    client.post("/api/jobs/j1/gmail"); client.post("/api/jobs/j1/gmail")
+    assert list(fake.store) == ["d1"] and fake.calls == [("create", "d1"), ("update", "d1")]
+    del fake.store["d1"]                      # sent; saving again starts a new draft
+    client.post("/api/jobs/j1/gmail")
+    assert app.job("j1")["gmail_draft_id"] == "d2"
+
+def test_old_drafts_without_an_id_are_left_alone(gmail_api):
+    app, client, fake = gmail_api
+    with app.db() as c: c.execute("update jobs set gmail_draft='2026-12-01 10:00', stage='Shortlisted' where id='j2'")
+    assert drafts_result(client) == {"checked": 0, "sent": 0}
+    assert app.job("j2")["stage"] == "Shortlisted"
+
+def test_draft_check_without_gmail_does_nothing(api, monkeypatch):
+    app, client = api
+    monkeypatch.setattr(app, "load_token", lambda: None)
+    with app.db() as c: c.execute("update jobs set gmail_draft_id='d9', stage='Shortlisted' where id='j1'")
+    assert drafts_result(client) == {"checked": 0, "sent": 0}
+
+def test_cron_counts_sent_drafts(gmail_api, monkeypatch):
+    app, client, fake = gmail_api
+    client.post("/api/jobs/j1/gmail"); fake.store.clear()
+    monkeypatch.setenv("CRON_SECRET", "s3")
+    monkeypatch.setattr(app, "scout", lambda: {"added": 0, "by_source": {}})
+    monkeypatch.setattr(app, "send_digest", lambda added, url: {"sent": 0})
+    r = client.post("/api/cron/scout", headers={"authorization": "Bearer s3"}).json()
+    assert r["gmail_drafts"] == {"checked": 1, "sent": 1} and app.job("j1")["stage"] == "Emailed"
+
+
+# ---------- replies, bounces and follow-ups ----------
+
+def sent_draft(app, client, fake):
+    client.post("/api/jobs/j1/gmail"); fake.store.clear()
+    client.post("/api/gmail/check-drafts")
+    assert app.job("j1")["stage"] == "Emailed"
+    return app.job("j1")["gmail_thread_id"]
+
+def test_reply_in_the_thread_moves_to_replied(gmail_api):
+    app, client, fake = gmail_api
+    t = sent_draft(app, client, fake)
+    fake.threads_seen[t] = [("Me <me@navgurukul.org>", ["SENT"])]
+    assert client.post("/api/gmail/check-drafts").json()["replied"] == 0
+    fake.threads_seen[t].append(("Priya <priya@acme.io>", ["INBOX", "UNREAD"]))
+    assert client.post("/api/gmail/check-drafts").json()["replied"] == 1
+    assert app.job("j1")["stage"] == "Replied"
+    assert app.row("select status from companies where domain='acme.io'")["status"] == "In conversation"
+
+def test_bounce_is_marked_not_a_reply(gmail_api):
+    app, client, fake = gmail_api
+    t = sent_draft(app, client, fake)
+    fake.threads_seen[t] = [("me@navgurukul.org", ["SENT"]),
+                            ("Mail Delivery Subsystem <mailer-daemon@googlemail.com>", ["INBOX"])]
+    r = client.post("/api/gmail/check-drafts").json()
+    assert r["bounced"] == 1 and r["replied"] == 0
+    j = app.job("j1")
+    assert j["stage"] == "Emailed" and j["bounced"]
+    assert app.row("select status from people where email='priya@acme.io'")["status"] == "Bounced"
+    assert not [x for x in client.get("/api/jobs").json() if x["id"] == "j1"][0]["follow_up"]
+
+def test_old_sign_in_asks_to_reconnect_and_keeps_working(gmail_api, monkeypatch):
+    app, client, fake = gmail_api
+    monkeypatch.setattr(app, "load_token", lambda: json.dumps({"token": "x", "scopes": [app.GMAIL_COMPOSE]}))
+    client.post("/api/jobs/j1/gmail"); fake.store.clear()
+    r = client.post("/api/gmail/check-drafts").json()
+    assert r["sent"] == 1 and r["needs_reconnect"] and app.job("j1")["stage"] == "Emailed"
+    assert client.get("/api/summary").json()["gmail_replies"] is False
+
+def test_follow_up_due_after_the_set_days(gmail_api):
+    app, client, fake = gmail_api
+    sent_draft(app, client, fake)
+    j1 = lambda: [x for x in client.get("/api/jobs").json() if x["id"] == "j1"][0]
+    assert not j1()["follow_up"]                       # sent today
+    with app.db() as c: c.execute("update outreach set sent='2026-01-01 10:00' where job_id='j1'")
+    assert j1()["follow_up"] and j1()["emailed_on"] == "2026-01-01"
+    assert client.get("/api/summary").json()["follow_ups"] == 1
+    client.post("/api/jobs/j1/followed-up")
+    assert not j1()["follow_up"] and client.get("/api/summary").json()["follow_ups"] == 0
+
+def test_follow_up_days_setting(api):
+    app, client = api
+    assert client.post("/api/config", json={"follow_up_days": 7}).json()["follow_up_days"] == 7
+    assert client.post("/api/config", json={"follow_up_days": 99}).status_code == 422
+    with app.db() as c:
+        c.execute("update jobs set stage='Emailed', contact='a@acme.io' where id='j2'")
+        c.execute("insert into outreach(id,domain,email,job_id,sent) values('o1','acme.io','a@acme.io','j2','2026-01-01 10:00')")
+    client.post("/api/config", json={"follow_up_days": 0})
+    assert not [x for x in client.get("/api/jobs").json() if x["id"] == "j2"][0]["follow_up"]
+
+
+# ---------- emailing a company with no open job ----------
+
+def test_write_email_to_company_without_a_job(api):
+    app, client = api
+    with app.db() as c:
+        c.execute("insert into companies(domain,data,name,about,status) values(?,?,?,?,?)",
+                  ("zeta.in", "{}", "Zeta", "Builds tools for rural clinics", "New"))
+        for email, score, status in (("hr@zeta.in", 60, ""), ("ceo@zeta.in", 90, "Bounced"), ("ops@zeta.in", 40, "")):
+            c.execute("insert into people(email,domain,score,status) values(?,?,?,?)", (email, "zeta.in", score, status))
+    j = client.post("/api/companies/zeta.in/email").json()
+    assert j["id"] == "co-zeta.in" and j["stage"] == "Shortlisted" and j["mode"] == "collaboration"
+    assert j["source"] == writer.COMPANY_SOURCE and j["description"] == "Builds tools for rural clinics"
+    assert j["contact"] == "hr@zeta.in", "best person who hasn't bounced"
+    assert j["notified"], "kept out of the new-jobs digest"
+    assert "co-zeta.in" in {x["id"] for x in client.get("/api/jobs").json()}
+
+    client.post("/api/jobs/co-zeta.in", json={"stage": "Closed"})
+    again = client.post("/api/companies/zeta.in/email").json()
+    assert again["stage"] == "Shortlisted", "writing again brings it back"
+    with app.db() as c:
+        assert c.execute("select count(*) n from jobs where domain='zeta.in'").fetchone()["n"] == 1
+
+    assert client.post("/api/companies/nope.io/email").status_code == 404
+    with app.db() as c: c.execute("update companies set status='Not interested' where domain='zeta.in'")
+    assert client.post("/api/companies/zeta.in/email").status_code == 409
+
+def test_prompt_for_company_without_a_job():
+    job = {"title": "Partnership with Zeta", "company": "Zeta", "source": writer.COMPANY_SOURCE,
+           "description": "Builds tools for rural clinics", "domain": "zeta.in"}
+    p = writer.build_prompt(job, "collaboration", "facts", "pitch")
+    assert "no open role" in p and "rural clinics" in p and "zeta.in" in p
+    assert "ROLE:" not in p and "Job post" not in p and "Where we saw" not in p
+    normal = writer.build_prompt({"title": "SDE", "company": "Acme", "source": "Himalayas"}, "collaboration", "f", "p")
+    assert "ROLE: SDE" in normal and "no open role" not in normal
+
+
+# ---------- finding a company's careers board ----------
+
+def test_boards_in_page():
+    page = '''<a href="https://jobs.lever.co/cred">Jobs</a>
+      <script src="https://boards.greenhouse.io/embed/job_board/js?for=razorpaysoftware"></script>
+      <a href="https://jobs.ashbyhq.com/notion/123">x</a> https://apply.workable.com/zeta/ acme.recruitee.com
+      https://jobs.smartrecruiters.com/Visa1 https://notjobs.lever.co/x https://boards.greenhouse.io/embed'''
+    assert sources.boards_in(page) == ["greenhouse:razorpaysoftware", "lever:cred", "ashby:notion", "workable:zeta",
+                                       "smartrecruiters:Visa1", "recruitee:acme"]
+    assert sources.boards_in("") == []
+
+class _Resp:
+    def __init__(self, url, text="", status=200, history=(), data=None):
+        self.url, self.text, self.status_code, self.history, self._data = url, text, status, list(history), data
+        self.headers = {"content-type": "application/json" if data is not None else "text/html"}
+    def raise_for_status(self):
+        if self.status_code >= 400: raise RuntimeError(self.status_code)
+    def json(self): return self._data
+
+class _Web:
+    """Home page links to /careers, which redirects to the company's Lever board."""
+    def __init__(self): self.calls = []
+    def get(self, url, **kw):
+        self.calls.append(url)
+        if url == "https://zeta.in/":
+            return _Resp(url, '<a href="/about">About</a><a href="/work-with-us">Careers</a>')
+        if url == "https://zeta.in/work-with-us":
+            return _Resp("https://jobs.lever.co/zeta", "", history=[_Resp(url, status=301)])
+        if url.startswith("https://api.lever.co/v0/postings/zeta"):
+            return _Resp(url, data=[{"id": "1", "text": "Dev", "categories": {}}, {"id": "2", "text": "QA", "categories": {}}])
+        return _Resp(url, status=404)
+
+def test_find_boards_follows_careers_link(api):
+    app, _ = api
+    web = _Web()
+    assert app.find_boards(web, "https://www.zeta.in/about") == ["lever:zeta"]
+    assert web.calls[:2] == ["https://zeta.in/", "https://zeta.in/work-with-us"], "careers link tried first"
+    assert app.check_board(web, "lever:zeta") == 2
+    assert app.check_board(web, "lever:nobody") is None
+    assert app.find_boards(web, "jobs.lever.co/cred") == ["lever:cred"]
+    assert app.find_boards(web, "linkedin.com/company/x") == [] and app.find_boards(web, "127.0.0.1") == []
+
+def test_find_boards_endpoint(api, monkeypatch):
+    app, client = api
+    monkeypatch.setattr(app.httpx, "Client", lambda **kw: _Ctx(_Web()))
+    r = client.post("/api/boards/find", json={"websites": "zeta.in\nquiet.io"}).json()
+    assert r["results"] == [{"website": "zeta.in", "boards": [{"board": "lever:zeta", "jobs": 2}]},
+                            {"website": "quiet.io", "boards": []}]
+    assert client.post("/api/boards/find", json={"websites": " "}).status_code == 422
+    assert client.post("/api/boards/find", json={"websites": "\n".join(f"a{i}.com" for i in range(16))}).status_code == 422
+
+class _Ctx:
+    def __init__(self, web): self.web = web
+    def __enter__(self): return self.web
+    def __exit__(self, *a): return False

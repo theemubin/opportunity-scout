@@ -586,6 +586,9 @@
       <label for="max-age">Only jobs posted in the last … days</label>
       <input id="max-age" type="number" min="0" max="365" class="narrow">
       <p class="hint">30 is a good default. 0 keeps every job, however old.</p>
+      <label for="follow-up-days">Show "Follow up" when an email has had no reply for … days</label>
+      <input id="follow-up-days" type="number" min="0" max="60" class="narrow">
+      <p class="hint">5 is a good default. 0 turns it off.</p>
       <label for="max-exp">Skip jobs asking for more than … years of experience</label>
       <input id="max-exp" type="number" min="0" max="30" class="narrow" placeholder="Keep all">
       <p class="hint">For referring students, 1 or 2 works well. Leave empty to keep every job. Jobs that don't say are always kept.</p>
@@ -640,6 +643,9 @@
         <label for="boards">Company careers pages (one per line)</label>
         <textarea id="boards" placeholder="lever:cred&#10;greenhouse:razorpay"></textarea>
         <p class="hint">If a company's jobs page is jobs.lever.co/<b>cred</b>, add <b>lever:cred</b>. Works for greenhouse, lever, ashby, workable, smartrecruiters, recruitee.</p>
+        <label for="board-sites">Or list company websites, and the app finds their careers pages</label>
+        <textarea id="board-sites" data-not-a-setting placeholder="razorpay.com&#10;zerodha.com"></textarea>
+        <p><button class="small secondary" id="find-boards" type="button">Find their careers pages</button></p>
       </details>
 
       <details>
@@ -834,6 +840,8 @@
       const tags = [];
       if (j.contact) tags.push(`To: ${esc(j.contact)}`);
       else if ((j.contacts || []).length) tags.push(`${j.contacts.length} contacts found`);
+      if (j.bounced) tags.push("⚠️ Bounced: the address didn't work");
+      else if (j.follow_up) tags.push(`⏰ Follow up: no reply since ${esc(j.emailed_on)}`);
       if (j.gmail_draft && ["Found", "Shortlisted"].includes(j.stage)) tags.push("✍️ Draft in Gmail");
       else if (j.draft) tags.push("Email written");
       return `<article class="job">
@@ -850,6 +858,7 @@
         </div>
         <div class="actions">
           ${tab === "Found" ? `<button class="plain small" data-act="skip" data-id="${id}" type="button">Not interested</button>` : ""}
+          ${j.follow_up ? `<button class="plain small" data-act="followed" data-id="${id}" type="button">Followed up</button>` : ""}
           <button class="small" data-act="open" data-id="${id}" type="button">${j.draft ? "Open email" : "Write email"}</button>
         </div>
       </article>`;
@@ -1041,6 +1050,24 @@
       });
     }
 
+    // Emails saved to Gmail drafts count as emailed only once they've left your drafts (you sent them).
+    async function checkSentDrafts() {
+      try {
+        const r = await api("/api/gmail/check-drafts", "POST");
+        const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+        const news = [
+          r.sent ? `${plural(r.sent, "email")} you sent from Gmail moved to Emailed` : "",
+          r.replied ? `${r.replied} ${r.replied === 1 ? "reply" : "replies"} came in (moved to Replied)` : "",
+          r.bounced ? `${plural(r.bounced, "email")} bounced` : "",
+        ].filter(Boolean);
+        if (news.length) { await load(); say(news.join(". ") + "."); }
+        else if (r.needs_reconnect && !sessionStorage.getItem("reconnect-said")) {
+          sessionStorage.setItem("reconnect-said", "1");
+          say("To notice replies by itself, connect Gmail again (Settings → Gmail) and allow every box Google shows.");
+        }
+      } catch (e) { /* not connected or offline: the next visit tries again */ }
+    }
+
     async function toGmail() {
       await busy($("#e-gmail"), async () => {
         try {
@@ -1048,7 +1075,7 @@
           const r = await api(`/api/jobs/${encodeURIComponent(openId)}/gmail`, "POST");
           $("#email-dlg").close();
           await load();
-          say(`Saved to your Gmail drafts${r.attachments ? ` with ${r.attachments} attachment(s)` : ""}. Open Gmail to send it.`);
+          say(`Saved to your Gmail drafts${r.attachments ? ` with ${r.attachments} attachment(s)` : ""}. Open Gmail to send it. Once it's sent, the job moves to Emailed by itself.`);
         } catch (e) { say(e.message, true); }
       });
     }
@@ -1120,6 +1147,7 @@
         { n: s.drafts, label: "Drafts waiting in Gmail", href: "https://mail.google.com/mail/u/0/#drafts", hot: s.drafts > 0 },
         { n: st.Shortlisted || 0, label: "To email", go: { tab: "Shortlisted" } },
         { n: (st.Emailed || 0) + (st.Replied || 0) + (st.Interview || 0), label: `Emailed · ${st.Replied || 0} replied`, go: { tab: "Emailed" } },
+        { n: s.follow_ups || 0, label: "Follow-ups due", go: { tab: "Emailed" }, hot: s.follow_ups > 0 },
         { n: s.companies, label: `Companies · ${s.people} people`, companies: true },
       ];
       $("#tiles").innerHTML = tiles.map((t, i) => t.href
@@ -1197,6 +1225,8 @@
       const site = safeURL("https://" + c.domain);
       body.innerHTML = `
         ${c.about ? `<p class="hint">${esc(c.about)}</p>` : ""}
+        ${c.status === "Not interested" ? "" : `<p><button class="small" data-co-email type="button">Write email</button>
+          <small class="meta">to start a partnership, even with no job open</small></p>`}
         <p>${site ? `<a href="${esc(site)}" target="_blank" rel="noopener noreferrer">${esc(c.domain)} ↗</a>` : esc(c.domain)}${c.first_seen ? ` · first seen ${esc(c.first_seen.slice(0, 10))}` : ""}</p>
         <label>Status</label>
         <select data-co="status">${book.statuses.map((st) => `<option ${st === c.status ? "selected" : ""}>${esc(st)}</option>`).join("")}</select>
@@ -1223,7 +1253,16 @@
       const box = e.target.closest(".co");
       if (!box) return;
       const domain = encodeURIComponent(box.dataset.domain);
-      if (e.target.matches("[data-co-save]")) {
+      if (e.target.matches("[data-co-email]")) {
+        await busy(e.target, async () => {
+          try {
+            const j = await api(`/api/companies/${domain}/email`, "POST");
+            $("#companies-dlg").close();
+            await load();
+            openJob(j.id);
+          } catch (err) { say(err.message, true); }
+        });
+      } else if (e.target.matches("[data-co-save]")) {
         await busy(e.target, async () => {
           try {
             await api(`/api/companies/${domain}`, "POST", { status: box.querySelector('[data-co="status"]').value,
@@ -1350,6 +1389,7 @@
         $("#attach-collaboration").value = (c.attachments.collaboration || []).join("\n");
         $("#default-mode").value = c.default_mode;
         $("#max-age").value = c.max_age_days ?? 30;
+        $("#follow-up-days").value = c.follow_up_days ?? 5;
         $("#max-exp").value = c.max_experience ?? "";
         $("#digest-exp").value = c.digest_max_experience ?? 1;
         $("#digest-cities").value = (c.digest_cities || []).join("\n");
@@ -1370,7 +1410,7 @@
     // Closing Settings without saving asks first, so typed changes aren't lost by a stray tap or Escape.
     let settingsSnapshot = "";
     const settingsState = () => [...$("#settings-dlg").querySelectorAll("input, textarea, select")]
-      .filter((el) => !el.closest("#keys-list"))
+      .filter((el) => !el.closest("#keys-list") && !el.hasAttribute("data-not-a-setting"))
       .map((el) => el.type === "checkbox" ? el.checked : el.value).join("\u0000");
     function settingsChanged() {
       const keyTyped = [...document.querySelectorAll("#keys-list [data-key]")].some((i) => i.value.trim())
@@ -1403,6 +1443,7 @@
           attachments: { placement: lines($("#attach-placement").value), collaboration: lines($("#attach-collaboration").value) },
           default_mode: $("#default-mode").value,
           max_age_days: Math.max(0, Math.min(365, parseInt($("#max-age").value, 10) || 0)),
+          follow_up_days: Math.max(0, Math.min(60, parseInt($("#follow-up-days").value, 10) || 0)),
           max_experience: $("#max-exp").value.trim() === "" ? null : Math.max(0, Math.min(30, parseInt($("#max-exp").value, 10) || 0)),
           digest_cities: list($("#digest-cities").value),
           digest_email: $("#digest-email").value.trim(),
@@ -1424,6 +1465,24 @@
     $("#save-keys").onclick = saveKeys;
     $("#open-sites").onclick = testSites;
     $("#save-settings").onclick = saveSettings;
+    $("#find-boards").onclick = (e) => busy(e.currentTarget, async () => {
+      try {
+        say("Looking at their websites…");
+        const { results } = await api("/api/boards/find", "POST", { websites: $("#board-sites").value });
+        const have = new Set($("#boards").value.split(/[\n,]/).map((x) => x.trim()).filter(Boolean));
+        const added = [], none = [];
+        for (const r of results) {
+          if (!r.boards.length) { none.push(r.website); continue; }
+          for (const b of r.boards) {
+            if (!have.has(b.board)) { have.add(b.board); added.push(`${b.board} (${b.jobs} open now)`); }
+          }
+        }
+        $("#boards").value = [...have].join("\n");
+        if (added.length) $("#board-sites").value = none.join("\n");
+        say([added.length ? `Added ${added.join(", ")}. Save to keep them.` : "No new careers pages added.",
+             none.length ? `None found for ${none.join(", ")}; they may list jobs on their own site.` : ""].join(" ").trim());
+      } catch (err) { say(err.message, true); }
+    });
     $("#setup-toggle").onclick = () => {
       const open = $("#setup-steps").hidden;
       localStorage.setItem("setupCollapsed", open ? "0" : "1");
@@ -1498,6 +1557,10 @@
       if (!b) return;
       if (b.dataset.act === "open") openJob(b.dataset.id);
       else if (b.dataset.act === "skip") setStage([b.dataset.id], "Closed").catch((err) => say(err.message, true));
+      else if (b.dataset.act === "followed") {
+        try { await api(`/api/jobs/${encodeURIComponent(b.dataset.id)}/followed-up`, "POST"); await load(); say("Marked as followed up."); }
+        catch (err) { say(err.message, true); }
+      }
     };
     $("#list").addEventListener("toggle", (e) => {
       if (e.target.matches(".job-more") && e.target.open) loadDetails(e.target);
@@ -1542,7 +1605,7 @@
       history.replaceState(null, "", "/");
     }
     route();
-    load();
+    load().then(checkSentDrafts);
     loadStatus();
   </script>
 </body>

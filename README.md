@@ -33,10 +33,27 @@ saved in the app's `.env` file on your computer and work straight away. The page
 2. **Find new jobs**: new openings appear under **New**.
 3. Click **Write email** on a job. In the window: find who to email, write the email with AI, read it, and
    save it to Gmail drafts (or copy it). Click **Not interested** to hide a job.
+   A saved draft waits under **To email**. Once you send it from Gmail, the job moves to **Emailed** by itself
+   the next time you open the app (or at the next scheduled run). Gmail can't tell a sent draft from a deleted
+   one, so if you delete a draft instead of sending it, move the job back by hand.
 4. To do many at once, tick several jobs and click **Find contacts and write emails**.
 5. To refer students, use the **experience** filter above the list: *Fits freshers*, *0–1 yrs*, *1–2 yrs*,
    *2–3 yrs*, *3–5 yrs*, *5+ yrs* or *not mentioned*. To stop saving senior jobs at all, set
    **Skip jobs asking for more than … years** in Settings (jobs that don't say are always kept).
+
+### Replies, bounces and follow-ups
+For an email you sent from a draft the app saved, the app looks at the same Gmail thread when you open it and at
+each scheduled run:
+- someone wrote back → the job moves to **Replied** and the company to *In conversation*;
+- the mail system said it couldn't deliver it → the job is tagged **Bounced** and the address is marked Bounced,
+  so it isn't offered as a good contact again;
+- no reply after 5 days → the job is tagged **Follow up**, and the home page counts follow-ups due. Click
+  **Followed up** once you've written again. Change the number of days in Settings (0 turns it off).
+
+It reads only who wrote each message, when, and its Gmail labels, never what an email says (Gmail's
+*metadata* permission). If you connected Gmail before this was added, connect it again once and allow every box
+Google shows; until then everything else keeps working and you mark replies by hand. Emails you sent outside
+the app's drafts, or marked Emailed by hand, aren't checked.
 
 ### Gmail drafts (one time)
 1. In Google Cloud Console create a project, enable the **Gmail API**, and create an
@@ -106,7 +123,7 @@ and to consider your students. One draft per company; companies you've written t
 Not interested, are skipped; at most 8 a run. The job moves to "To email" with a "Draft in Gmail" tag.
 
 The digest has a **Drafts waiting in your Gmail** section listing every draft not yet sent (new ones marked).
-After sending one from Gmail, mark the job Emailed in the app. Turn this off, or change what the email asks
+After you send one from Gmail, the job moves to Emailed by itself. Turn this off, or change what the email asks
 for, under Settings ("Write a Gmail draft…" and "Hiring partnership email"). It needs About you filled in, an AI
 key (Gemini) and Gmail connected; Settings says which is missing.
 
@@ -153,12 +170,19 @@ Click **Companies** at the top. Every company the app learns about is kept in th
 - your own notes
 
 It grows by itself. Each contact lookup (yours, or the twice-daily Slack run) adds the company and its people,
-and each email sent (a Gmail draft, or moving a job to Emailed) is recorded. A company moves to Contacted or
+and each email sent (a Gmail draft you sent, or moving a job to Emailed) is recorded. Saving a draft alone
+doesn't count as contacting the company. A company moves to Contacted or
 In conversation as its jobs move to Emailed, Replied or Interview. Partner and Not interested are only set by
 you and are never overwritten. Add people you know (from LinkedIn, a referral, an event) under the company:
 they're offered as contacts for every future job there. When a company you've written to before posts a new
 job, the email screen and the Slack digest say so. **Download companies (CSV)** gives one row per person;
 **Download all jobs (CSV)** is next to it.
+
+To write to a company that has no job open, open it under **Companies** and click **Write email**. That adds it
+under **To email** as "Partnership with <company>", with its best contact already picked, and the email that's
+written introduces your organisation and proposes working together (hiring, internships, a session) instead of
+answering a job post. From there it works like any job: save it to Gmail, and sending, replies and follow-ups are
+tracked. It isn't sent to Slack as a new job.
 
 ### 4. Gmail online (one time)
 1. In Google Cloud Console (https://console.cloud.google.com), in your project with the **Gmail API**
@@ -251,6 +275,12 @@ public API, their terms forbid scraping, and they block it.
 
 Company boards are the highest-quality source. Most Indian startups use one of these. Open their careers
 page, and if the address is `jobs.lever.co/cred`, add `lever:cred`.
+Or let the app find them: in **Settings → Job sites**, list company websites (one per line, up to 15 at a
+time) and click **Find their careers pages**. It reads each home page and careers page, follows where they lead,
+adds any Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee board it finds, and says how many jobs
+each has open now. Click **Save** to keep them. A company that lists jobs only on its own site has no board to add.
+For Indian jobs beyond these boards, add a free Adzuna key (see the table above): it searches each role in each
+of your cities.
 
 Jobs are kept when a role matches a whole word in the title (so "react" won't match "Reactive") and the
 location matches one of yours. "Remote" only matches roles open worldwide, not "Remote, US only".
