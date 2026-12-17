@@ -643,6 +643,9 @@
         <label for="boards">Company careers pages (one per line)</label>
         <textarea id="boards" placeholder="lever:cred&#10;greenhouse:razorpay"></textarea>
         <p class="hint">If a company's jobs page is jobs.lever.co/<b>cred</b>, add <b>lever:cred</b>. Works for greenhouse, lever, ashby, workable, smartrecruiters, recruitee.</p>
+        <label for="board-sites">Or list company websites, and the app finds their careers pages</label>
+        <textarea id="board-sites" data-not-a-setting placeholder="razorpay.com&#10;zerodha.com"></textarea>
+        <p><button class="small secondary" id="find-boards" type="button">Find their careers pages</button></p>
       </details>
 
       <details>
@@ -1407,7 +1410,7 @@
     // Closing Settings without saving asks first, so typed changes aren't lost by a stray tap or Escape.
     let settingsSnapshot = "";
     const settingsState = () => [...$("#settings-dlg").querySelectorAll("input, textarea, select")]
-      .filter((el) => !el.closest("#keys-list"))
+      .filter((el) => !el.closest("#keys-list") && !el.hasAttribute("data-not-a-setting"))
       .map((el) => el.type === "checkbox" ? el.checked : el.value).join("\u0000");
     function settingsChanged() {
       const keyTyped = [...document.querySelectorAll("#keys-list [data-key]")].some((i) => i.value.trim())
@@ -1462,6 +1465,24 @@
     $("#save-keys").onclick = saveKeys;
     $("#open-sites").onclick = testSites;
     $("#save-settings").onclick = saveSettings;
+    $("#find-boards").onclick = (e) => busy(e.currentTarget, async () => {
+      try {
+        say("Looking at their websites…");
+        const { results } = await api("/api/boards/find", "POST", { websites: $("#board-sites").value });
+        const have = new Set($("#boards").value.split(/[\n,]/).map((x) => x.trim()).filter(Boolean));
+        const added = [], none = [];
+        for (const r of results) {
+          if (!r.boards.length) { none.push(r.website); continue; }
+          for (const b of r.boards) {
+            if (!have.has(b.board)) { have.add(b.board); added.push(`${b.board} (${b.jobs} open now)`); }
+          }
+        }
+        $("#boards").value = [...have].join("\n");
+        if (added.length) $("#board-sites").value = none.join("\n");
+        say([added.length ? `Added ${added.join(", ")}. Save to keep them.` : "No new careers pages added.",
+             none.length ? `None found for ${none.join(", ")}; they may list jobs on their own site.` : ""].join(" ").trim());
+      } catch (err) { say(err.message, true); }
+    });
     $("#setup-toggle").onclick = () => {
       const open = $("#setup-steps").hidden;
       localStorage.setItem("setupCollapsed", open ? "0" : "1");
