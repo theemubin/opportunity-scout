@@ -13,7 +13,7 @@ on:
 jobs:
   scout:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
     steps:
       - name: Wake the app and find new jobs
         env:
@@ -23,11 +23,31 @@ jobs:
           if [ -z "$SCOUT_URL" ] || [ -z "$CRON_SECRET" ]; then
             echo "Add the SCOUT_URL and CRON_SECRET repository secrets first."; exit 1
           fi
-          # A sleeping free app takes about a minute to wake, so wait for it before searching.
-          for i in 1 2 3 4 5 6; do
-            curl -fsS --max-time 90 "$SCOUT_URL/healthz" && break
-            echo "Waiting for the app to wake up ($i)..."; sleep 20
+          # A sleeping free app takes about a minute to wake. While it starts (or while Render
+          # restarts it after a deploy or a crash) Render answers 502/503, so keep trying for
+          # about five minutes before giving up.
+          awake=""
+          for i in $(seq 1 15); do
+            code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 90 "$SCOUT_URL/healthz" || true)
+            if [ "$code" = "200" ]; then awake=1; echo "The app is awake."; break; fi
+            echo "Waiting for the app to wake up ($i/15, got HTTP $code)..."; sleep 20
           done
-          # Looking up emails for the Slack digest adds a minute or two.
-          curl -fsS --max-time 600 -X POST "$SCOUT_URL/api/cron/scout" \
-            -H "Authorization: Bearer $CRON_SECRET"
+          if [ -z "$awake" ]; then
+            echo "::error::The app did not answer /healthz after about 5 minutes. Open the Render dashboard and check the service's Logs: it may be failing to start."
+            exit 1
+          fi
+          # Looking up emails and writing drafts adds a few minutes. Retry if Render answers
+          # 502/503/504 (the app restarted mid-request); stop at once on anything else.
+          for i in 1 2 3; do
+            code=$(curl -sS -o response.txt -w "%{http_code}" --max-time 600 -X POST "$SCOUT_URL/api/cron/scout" \
+              -H "Authorization: Bearer $CRON_SECRET" || true)
+            cat response.txt 2>/dev/null; echo
+            case "$code" in
+              2??) echo "Done."; exit 0 ;;
+              401|403) echo "::error::The app refused the request (HTTP $code). Check that CRON_SECRET is the same in GitHub and Render."; exit 1 ;;
+              502|503|504|000) echo "Got HTTP $code; trying again in 60 seconds ($i/3)..."; sleep 60 ;;
+              *) echo "::error::The search failed with HTTP $code. See the response above and the Render logs."; exit 1 ;;
+            esac
+          done
+          echo "::error::The search kept failing with HTTP $code. Check the Render logs."
+          exit 1
