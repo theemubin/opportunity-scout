@@ -13,7 +13,7 @@ on:
 jobs:
   scout:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Wake the app and find new jobs
         env:
@@ -24,10 +24,13 @@ jobs:
             echo "Add the SCOUT_URL and CRON_SECRET repository secrets first."; exit 1
           fi
           # A sleeping free app takes about a minute to wake, so wait for it before searching.
-          for i in 1 2 3 4 5 6; do
-            curl -fsS --max-time 90 "$SCOUT_URL/healthz" && break
-            echo "Waiting for the app to wake up ($i)..."; sleep 20
+          # Render returns 502 while the app is waking or redeploying, so retry for up to ~10 minutes.
+          ok=0
+          for i in $(seq 1 20); do
+            if curl -fsS --max-time 60 "$SCOUT_URL/healthz"; then ok=1; break; fi
+            echo "Waiting for the app to wake up ($i)..."; sleep 30
           done
+          if [ "$ok" != 1 ]; then echo "App never became healthy (still returning errors)."; exit 1; fi
           # Looking up emails for the Slack digest adds a minute or two.
           curl -fsS --max-time 600 -X POST "$SCOUT_URL/api/cron/scout" \
             -H "Authorization: Bearer $CRON_SECRET"
