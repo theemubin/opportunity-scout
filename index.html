@@ -1344,7 +1344,8 @@
       let group = "";
       $("#keys-list").innerHTML = keys.map((k) => {
         const head = k.group !== group ? `<p class="key-group">${esc(group = k.group)}</p>` : "";
-        const state = k.set ? (k.secret ? `Saved (${esc(k.value)})` : `Set: ${esc(k.value)}`) : "Not set";
+        const where = k.source === "server" ? " · from Render settings" : k.source === "app" ? " · saved in the app" : "";
+        const state = k.set ? (k.secret ? `Saved (${esc(k.value)})` : `Set: ${esc(k.value)}`) + where : "Not set";
         return `${head}<div class="key">
           <label for="key-${esc(k.name)}">${esc(k.label)}</label>
           <div class="row">

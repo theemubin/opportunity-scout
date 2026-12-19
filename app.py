@@ -19,6 +19,8 @@ import sources, contacts, writer, digest
 
 HERE = Path(__file__).parent
 load_dotenv(HERE / ".env")
+# Render "Secret Files" land in /etc/secrets. A .env put there works the same as Environment variables.
+load_dotenv("/etc/secrets/.env")
 
 def drop_comment_values():
     """'KEY=   # free key: ...' is read by dotenv as the value '# free key: ...'. Treat it as not set."""
@@ -292,6 +294,9 @@ def load_saved_keys():
     if not HOSTED: return
     for r in rows("select key, value from settings where key like 'key:%'"):
         os.environ[r["key"][4:]] = r["value"]
+        SAVED_IN_APP.add(r["key"][4:])
+
+SAVED_IN_APP = set()   # keys whose value came from Settings (the database), not from Render
 
 migrate()
 load_saved_keys()
@@ -742,7 +747,9 @@ def gmail(interactive=True):
             save_token(cr.to_json())
         elif web_client():
             raise HTTPException(400, "Gmail isn't connected, or its sign-in expired. Click Connect Gmail "
-                                     "(Getting started or Settings), then try again.")
+                                     "(Getting started or Settings), then try again. If you have to do this every "
+                                     "week, your Google sign-in screen is still in Testing: in Google Cloud, open "
+                                     "Google Auth Platform > Audience and click Publish app.")
         else:
             raise HTTPException(400, "Gmail isn't set up. See the README: add GOOGLE_CLIENT_ID and "
                                      "GOOGLE_CLIENT_SECRET online, or credentials.json on your computer.")
@@ -968,7 +975,9 @@ def masked(name, secret):
 def get_keys():
     """Never returns a secret in full: only whether it's set and its last 4 characters."""
     return [{"name": n, "label": l, "group": g, "secret": sec, "link": link, "help": h,
-             "set": bool(os.getenv(n)), "value": masked(n, sec)} for n, l, g, sec, link, h in KEYS]
+             "set": bool(os.getenv(n)), "value": masked(n, sec),
+             "source": ("app" if n in SAVED_IN_APP else "server") if os.getenv(n) else ""}
+            for n, l, g, sec, link, h in KEYS]
 
 @app.post("/api/keys")
 def set_keys(body: dict, request: Request):
@@ -985,12 +994,14 @@ def set_keys(body: dict, request: Request):
         value = value.strip()
         if HOSTED:   # online the server's files don't last, so keys go in the database
             set_setting("key:" + name, value or None)
+            if (setting("key:" + name) or "") != value:   # read it back, so a failed save is never silent
+                raise HTTPException(500, f"{name} could not be saved in the database. Try again.")
         elif value:
             set_key(str(env), name, value, quote_mode="always")
         else:
             unset_key(str(env), name, quote_mode="always")
-        if value: os.environ[name] = value
-        else: os.environ.pop(name, None)
+        if value: os.environ[name] = value; SAVED_IN_APP.add(name)
+        else: os.environ.pop(name, None); SAVED_IN_APP.discard(name)
     return get_keys()
 
 @app.get("/api/status")
