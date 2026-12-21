@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response, RedirectResponse, JSONResponse, PlainTextResponse, HTMLResponse
 
-import sources, contacts, writer, digest
+import sources, contacts, writer, digest, sheet
 
 HERE = Path(__file__).parent
 load_dotenv(HERE / ".env")
@@ -84,9 +84,14 @@ DEFAULT_CFG = {
     "auto_draft": True,
     "org_website": "navgurukul.org",   # read by the AI to write "About you" when it's still the template
     "auto_draft_max": 8,       # most drafts per run
+    # After each run, opportunities are added to this Google Sheet tab (one row per job, never changed afterwards).
+    "sheet_url": "https://docs.google.com/spreadsheets/d/1zwSVYbvvGoL1bLykM0GdRmCsGhb4DLcTICyamLlFDB0/edit",
+    "sheet_tab": "Mubin",
+    "sheet_only_fits": True,   # only jobs that fit the digest (India, freshers); False = every job found
 }
 LIST_KEYS = ("roles", "locations", "boards", "greenhouse", "lever", "digest_cities")
-TEXT_KEYS = ("profile", "pitch_placement", "pitch_collaboration", "pitch_partnership", "style_sample", "org_website")
+TEXT_KEYS = ("profile", "pitch_placement", "pitch_collaboration", "pitch_partnership", "style_sample", "org_website",
+             "sheet_url", "sheet_tab")
 
 def digest_email():
     """Where the digest is emailed: Settings, or else DIGEST_EMAIL_TO (set in Render, or saved as a key earlier)."""
@@ -140,7 +145,7 @@ def migrate():
         for col in ("location", "domain", "website", "contacts", "contact_name", "mode", "note",
                     "salary", "posted", "job_type", "level", "category", "exp_min", "experience",
                     "region", "notified", "city", "gmail_draft", "gmail_draft_id", "gmail_thread_id",
-                    "bounced", "followed_up"):
+                    "bounced", "followed_up", "in_sheet"):
             if col not in have: c.execute(f"alter table jobs add column {col} text default ''")
         if "region" not in have:  # work out India / not India for jobs saved before this existed
             for r in c.execute("select id,location,description from jobs").fetchall():
@@ -722,7 +727,9 @@ def lookup_contacts(jid, refresh=False):
 # replies and bounces. It can't read what an email says.
 GMAIL_COMPOSE = "https://www.googleapis.com/auth/gmail.compose"
 GMAIL_METADATA = "https://www.googleapis.com/auth/gmail.metadata"
-GMAIL_SCOPES = [GMAIL_COMPOSE, GMAIL_METADATA]
+# spreadsheets: add opportunities to the Google Sheet named in Settings.
+SHEETS = "https://www.googleapis.com/auth/spreadsheets"
+GMAIL_SCOPES = [GMAIL_COMPOSE, GMAIL_METADATA, SHEETS]
 os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
 
 def web_client():
@@ -743,10 +750,14 @@ def save_token(text):
 
 def gmail(interactive=True):
     """The Gmail API. interactive=False never opens a browser window to sign in (for checks that run by themselves)."""
+    from googleapiclient.discovery import build
+    return build("gmail", "v1", credentials=google_credentials(interactive))
+
+def google_credentials(interactive=True):
+    """The Google sign-in made with Connect Gmail, renewed when it has expired."""
     from google.oauth2.credentials import Credentials
     from google.auth.transport.requests import Request
     from google.auth.exceptions import RefreshError
-    from googleapiclient.discovery import build
     saved = load_token()
     info = json.loads(saved) if saved else None
     # A sign-in keeps the permissions it was given; asking for more here would make Google refuse to renew it.
@@ -770,7 +781,7 @@ def gmail(interactive=True):
         else:
             raise HTTPException(400, "Gmail isn't set up. See the README: add GOOGLE_CLIENT_ID and "
                                      "GOOGLE_CLIENT_SECRET online, or credentials.json on your computer.")
-    return build("gmail", "v1", credentials=cr)
+    return cr
 
 def public_url(request):
     """The address people open, e.g. https://opportunity-scout.onrender.com. Render sets RENDER_EXTERNAL_URL."""
@@ -915,7 +926,69 @@ def cron_scout(request: Request):
     except Exception as e:
         print("digest failed:", type(e).__name__, e)
         result["digest"] = {"sent": 0, "error": f"{type(e).__name__}: {e}"[:300]}
+    try:   # after the digest, so the rows carry the emails it looked up
+        result["sheet"] = sync_sheet()
+    except Exception as e:
+        print("sheet sync failed:", type(e).__name__, e)
+        result["sheet"] = {"added": 0, "error": f"{type(e).__name__}: {getattr(e, 'detail', e)}"[:300]}
     return result
+
+# ---------- google sheet ----------
+
+SHEET_MAX = 300   # most rows added in one run
+
+def sync_sheet():
+    """Adds opportunities not added before to the Google Sheet tab in Settings. A job is added once: rows you
+    delete in the sheet stay deleted, and rows already there (same job link) aren't added twice."""
+    c = cfg()
+    sid, tab = sheet.sheet_id(c.get("sheet_url")), (c.get("sheet_tab") or "").strip()
+    if not sid: return {"added": 0, "skipped": "No Google Sheet in Settings."}
+    if not tab: return {"added": 0, "skipped": "Add the sheet's tab name in Settings."}
+    if not can_edit_sheets():
+        return {"added": 0, "needs_reconnect": True,
+                "skipped": "Click Connect Gmail again to let the app add rows to Google Sheets."}
+    waiting = [dict(r) for r in rows("""select id,title,company,url,source,location,city,region,exp_min,experience,
+                                        stage,contact,contacts,created from jobs where coalesce(in_sheet,'')=''
+                                        order by created""")]
+    if c.get("sheet_only_fits", True):
+        waiting = [j for j in waiting if digest.fits(j, c["digest_max_experience"], c["digest_cities"])]
+    if not waiting: return {"added": 0}
+    from googleapiclient.discovery import build
+    from googleapiclient.errors import HttpError
+    values = build("sheets", "v4", credentials=google_credentials(False), cache_discovery=False).spreadsheets().values()
+    try:
+        top = values.get(spreadsheetId=sid, range=sheet.tab_range(tab, "A1:Z1")).execute().get("values") or [[]]
+        links = values.get(spreadsheetId=sid, range=sheet.tab_range(tab, f"{sheet.col(sheet.LINK)}:{sheet.col(sheet.LINK)}")
+                           ).execute().get("values") or []
+    except HttpError as e:
+        raise HTTPException(400, f"Couldn't open the sheet's tab '{tab}': {sheet_error(e)}")
+    if not any(top[0]):   # an empty tab gets the column names first
+        values.update(spreadsheetId=sid, range=sheet.tab_range(tab, "A1"), valueInputOption="RAW",
+                      body={"values": [sheet.COLUMNS]}).execute()
+    there = {r[0].strip() for r in links if r and r[0].strip()}
+    new = [j for j in waiting if j["url"] not in there][:SHEET_MAX]
+    if new:
+        try:
+            values.append(spreadsheetId=sid, range=sheet.tab_range(tab, "A1"), valueInputOption="RAW",
+                          insertDataOption="INSERT_ROWS", body={"values": [sheet.row(j) for j in new]}).execute()
+        except HttpError as e:
+            raise HTTPException(400, f"Couldn't add rows to the sheet: {sheet_error(e)}")
+    marked = {j["id"] for j in new} | {j["id"] for j in waiting if j["url"] in there}
+    with db() as conn:
+        for jid in marked: conn.execute("update jobs set in_sheet=? where id=?", (now(), jid))
+    return {"added": len(new), "waiting": max(0, len(waiting) - len(marked))}
+
+def sheet_error(e):
+    try: msg = json.loads(e.content).get("error", {}).get("message", "")
+    except Exception: msg = str(e)
+    if "has not been used" in msg or "is disabled" in msg:
+        return "the Google Sheets API is off. In Google Cloud, open APIs & Services > Library, find Google Sheets API and click Enable."
+    if getattr(e, "status_code", 0) == 403 or "permission" in msg.lower():
+        return "the Google account connected with Connect Gmail can't edit this sheet. Share it with that account as Editor."
+    return msg[:200]
+
+@app.post("/api/sheet/sync")
+def sheet_sync_now(): return sync_sheet()
 
 # ---------- gmail sign-in (online) ----------
 
@@ -1031,7 +1104,8 @@ def status():
             "gmail": bool(load_token()) or (not HOSTED and (HERE / "credentials.json").exists()),
             "gmail_web": bool(web_client()), "hosted": HOSTED, "login": bool(app_password()),
             "slack": bool(os.getenv("SLACK_WEBHOOK_URL")), "digest": digest_targets(), "mail": mail_method(),
-            "auto_draft_blocked": drafts_blocked(c), "profile_template": profile_is_template(c)}
+            "auto_draft_blocked": drafts_blocked(c), "profile_template": profile_is_template(c),
+            "sheet_ok": can_edit_sheets()}
 
 # ---------- "About you" written by the AI from your organisation's website ----------
 
@@ -1219,8 +1293,8 @@ def set_cfg(body: dict):
             if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 60:
                 raise HTTPException(422, "follow_up_days must be a whole number from 0 to 60.")
             current[k] = v
-        elif k == "auto_draft":
-            if not isinstance(v, bool): raise HTTPException(422, "auto_draft must be true or false.")
+        elif k in ("auto_draft", "sheet_only_fits"):
+            if not isinstance(v, bool): raise HTTPException(422, f"{k} must be true or false.")
             current[k] = v
         elif k == "auto_draft_max":
             if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 25:
@@ -1354,6 +1428,11 @@ def check_gmail_drafts():
         with db() as c: log_outreach(c, job(j["id"]), "sent from Gmail", subject)
         sent += 1
     return {"checked": len(waiting), "sent": sent}
+
+def can_edit_sheets():
+    """True when the Google sign-in includes permission to add rows to Google Sheets."""
+    try: return SHEETS in (json.loads(load_token() or "{}").get("scopes") or [])
+    except ValueError: return False
 
 def can_see_replies():
     """True when the Gmail sign-in includes permission to see who wrote in a thread."""
