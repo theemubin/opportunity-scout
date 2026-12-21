@@ -657,6 +657,18 @@
         <textarea id="attach-collaboration" placeholder="files/partnership.pdf"></textarea>
       </details>
 
+      <details id="sheet-box">
+        <summary>Google Sheet</summary>
+        <p class="hint">After each run, new opportunities are added to this tab, one row per job, in the outreach tracker's columns (Company, Role, Phone, Email, Status, Next Step, Schedule, Address, then Location, Experience, Job link, Source, Found on). Rows are only added, never changed, so edit Status and Next Step freely. The Google account you connect with Connect Gmail must be able to edit the sheet.</p>
+        <label for="sheet-url">Sheet address</label>
+        <input id="sheet-url" type="url" placeholder="https://docs.google.com/spreadsheets/d/…">
+        <label for="sheet-tab">Tab name</label>
+        <input id="sheet-tab" type="text" placeholder="Mubin">
+        <label class="checks" style="margin-top:12px"><input id="sheet-only-fits" type="checkbox"> Only jobs that fit the digest (India, freshers)</label>
+        <p class="hint" id="sheet-hint"></p>
+        <p><button class="small secondary" id="sheet-sync" type="button">Add to the sheet now</button></p>
+      </details>
+
       <details id="gmail-box">
         <summary>Gmail</summary>
         <p class="hint" id="gmail-state"></p>
@@ -1400,6 +1412,11 @@
         $("#ap-site").value = c.org_website || "";
         $("#ai-profile").open = !!status.profile_template;
         $("#auto-draft").checked = c.auto_draft !== false;
+        $("#sheet-url").value = c.sheet_url || "";
+        $("#sheet-tab").value = c.sheet_tab || "";
+        $("#sheet-only-fits").checked = c.sheet_only_fits !== false;
+        $("#sheet-hint").textContent = status.sheet_ok ? "" :
+          "Not working yet: click Connect Gmail (in the Gmail section) to let the app add rows to Google Sheets.";
         $("#pitch-partnership").value = c.pitch_partnership || "";
         const blocked = status.auto_draft_blocked;
         $("#auto-draft-hint").dataset.base ??= $("#auto-draft-hint").textContent;
@@ -1451,6 +1468,8 @@
           digest_cities: list($("#digest-cities").value),
           digest_email: $("#digest-email").value.trim(),
           auto_draft: $("#auto-draft").checked,
+          sheet_url: $("#sheet-url").value.trim(), sheet_tab: $("#sheet-tab").value.trim(),
+          sheet_only_fits: $("#sheet-only-fits").checked,
           pitch_partnership: $("#pitch-partnership").value,
           digest_max_experience: Math.max(0, Math.min(30, parseInt($("#digest-exp").value, 10) || 0))
         });
@@ -1481,6 +1500,13 @@
       $("#boards").value = [...have, ...added].join("\n");
       countBoards();
       say(added.length ? `Added ${added.length} companies. Press Save to keep them.` : "All the suggested companies are already there.");
+    });
+    $("#sheet-sync").onclick = (e) => busy(e.currentTarget, async () => {
+      try {
+        const r = await api("/api/sheet/sync", "POST");
+        say(r.skipped ? r.skipped : `Added ${r.added} ${r.added === 1 ? "row" : "rows"} to the sheet.` +
+            (r.waiting ? ` ${r.waiting} more next run.` : ""), !!r.skipped);
+      } catch (err) { say(err.message, true); }
     });
     $("#find-boards").onclick = (e) => busy(e.currentTarget, async () => {
       try {

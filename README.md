@@ -194,6 +194,9 @@ tracked. It isn't sent to Slack as a new job.
    sign-in every 7 days, so you click Connect Gmail again.
 4. Put the client ID and secret in Render as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
 5. In the app, click **Connect Gmail** (Getting started, or Settings → Gmail) and allow access.
+6. For the Google Sheet (Settings → Google Sheet), also enable the **Google Sheets API** in the same project.
+   The connected Google account must be able to edit the sheet. After each run, new opportunities are added to
+   the tab as rows; rows already there are never changed.
 
 ### What's different online
 - **Waking up:** the first visit after 15 quiet minutes takes about a minute.
@@ -263,6 +266,7 @@ public API, their terms forbid scraping, and they block it.
 | Gemini / OpenAI | Writing emails, if Ollama isn't running | No (backup) |
 | Hunter.io | Finding emails, if the free layers find none | No (backup) |
 | Gmail API | Saving emails to your drafts | No (Google's) |
+| Google Sheets API | Adding opportunities to your outreach sheet | No (Google's) |
 
 ## More about job sources
 

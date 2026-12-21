@@ -1084,3 +1084,44 @@ class _Ctx:
     def __init__(self, web): self.web = web
     def __enter__(self): return self.web
     def __exit__(self, *a): return False
+
+# ---------- google sheet ----------
+
+class FakeSheet:
+    """Stands in for the Sheets API values() calls the sync makes."""
+    def __init__(self, cells=None): self.cells = cells or []
+    def values(self): return self
+    def _run(self, result): return type("R", (), {"execute": lambda _s: result})()
+    def get(self, spreadsheetId, range):
+        if range.endswith("A1:Z1"): return self._run({"values": self.cells[:1]} if self.cells else {})
+        return self._run({"values": [[r[10]] if len(r) > 10 else [] for r in self.cells]})
+    def update(self, spreadsheetId, range, valueInputOption, body):
+        self.cells[0:1] = body["values"]; return self._run({})
+    def append(self, spreadsheetId, range, valueInputOption, insertDataOption, body):
+        self.cells += body["values"]; return self._run({})
+
+def test_sheet_sync(api, monkeypatch):
+    app, client = api
+    import googleapiclient.discovery, sheet
+    fake = FakeSheet()
+    monkeypatch.setattr(googleapiclient.discovery, "build",
+                        lambda *a, **k: type("S", (), {"spreadsheets": lambda _s: fake})())
+    monkeypatch.setattr(app, "google_credentials", lambda interactive=True: None)
+    with app.db() as c:
+        c.execute("delete from jobs")
+        for i, (city, exp) in enumerate([("Pune", "0"), ("Bengaluru", ""), ("Pune", "5")]):
+            c.execute("""insert into jobs(id,title,company,url,source,region,city,exp_min,contact,stage)
+                         values(?,?,?,?,?,?,?,?,?,?)""", (f"s{i}", f"Dev {i}", "Acme", f"https://x/{i}", "Lever",
+                                                         "India", city, exp, "hr@acme.io" if i == 0 else "", "Found"))
+    assert app.sync_sheet()["needs_reconnect"]          # signed in before the Sheets permission existed
+    app.save_token(json.dumps({"scopes": app.GMAIL_SCOPES}))
+    assert sheet.sheet_id(app.cfg()["sheet_url"]) == "1zwSVYbvvGoL1bLykM0GdRmCsGhb4DLcTICyamLlFDB0"
+    assert client.post("/api/sheet/sync").json() == {"added": 2, "waiting": 0}   # the 5-year job doesn't fit
+    assert fake.cells[0] == sheet.COLUMNS
+    assert fake.cells[1][:5] == ["Acme", "Dev 0", "", "hr@acme.io", "New"] and fake.cells[1][10] == "https://x/0"
+    del fake.cells[1]                                    # a row deleted in the sheet stays deleted
+    assert app.sync_sheet() == {"added": 0}
+    with app.db() as c:                                  # a job already in the sheet isn't added twice
+        c.execute("insert into jobs(id,title,company,url,source,region,exp_min) values('s9','Dev','B','https://x/1','Lever','India','')")
+    assert app.sync_sheet() == {"added": 0, "waiting": 0} and len(fake.cells) == 2
+    assert client.post("/api/config", json={"sheet_tab": "Ashwini"}).json()["sheet_tab"] == "Ashwini"
