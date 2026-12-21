@@ -18,11 +18,14 @@ def col(n):
     return chr(ord("A") + n)
 
 def best_email(j):
-    if j.get("contact"): return j["contact"]
+    """The address to show: the job's chosen contact, then the best one found. Never a guess (careers@ and
+    such, not published by the company) and never one that bounced."""
     try: found = json.loads(j.get("contacts") or "[]")
     except ValueError: found = []
+    guessed = {c.get("email") for c in found if c.get("kind") == "guess" or c.get("bounced")}
+    if j.get("contact") and j["contact"] not in guessed: return j["contact"]
     for c in found:
-        if c.get("email") and c.get("kind") != "guess" and not c.get("bounced"): return c["email"]
+        if c.get("email") and c["email"] not in guessed: return c["email"]
     return ""
 
 def row(j):
