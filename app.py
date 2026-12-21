@@ -55,7 +55,7 @@ DEFAULT_CFG = {
     "roles": ["frontend", "backend", "full stack", "react", "node", "software engineer", "web developer"],
     "locations": ["India", "Remote"],
     "sources": {name: name not in sources.OFF_BY_DEFAULT for name in sources.AGGREGATORS},
-    "boards": [],        # "greenhouse:razorpay", "lever:cred", "ashby:...", "workable:...", ...
+    "boards": list(sources.SUGGESTED_BOARDS),   # "greenhouse:groww", "lever:cred", "ashby:...", "workable:...", ...
     "greenhouse": [],    # older settings, still read
     "lever": [],
     "default_mode": "placement",
@@ -298,6 +298,20 @@ def load_saved_keys():
 
 SAVED_IN_APP = set()   # keys whose value came from Settings (the database), not from Render
 
+def add_suggested_boards():
+    """Adds the suggested companies to settings saved before they existed, once. Lines deleted later stay deleted."""
+    try:
+        if setting("boards_suggested"): return
+        raw = setting("config")
+        if raw:
+            saved = json.loads(raw)
+            have = {b.lower() for b in board_list(saved)}
+            saved["boards"] = list(saved.get("boards", [])) + [b for b in sources.SUGGESTED_BOARDS if b.lower() not in have]
+            set_setting("config", json.dumps(saved))
+        set_setting("boards_suggested", "1")
+    except Exception as e:
+        print("couldn't add the suggested companies:", type(e).__name__, e)
+
 migrate()
 load_saved_keys()
 
@@ -331,6 +345,8 @@ def board_list(c):
     out = list(c.get("boards", []))
     out += [f"greenhouse:{s}" for s in c.get("greenhouse", [])] + [f"lever:{s}" for s in c.get("lever", [])]
     return list(dict.fromkeys(b.strip() for b in out if ":" in b))
+
+add_suggested_boards()
 
 CAREER_LINK = re.compile(r"career|jobs?\b|join|hiring|work-with-us|open-?roles|openings|vacanc", re.I)
 
@@ -408,9 +424,10 @@ def fetch_all(c, only_enabled=True):
     return out
 
 def wanted(j, c):
+    """Company boards list only open jobs, often posted months ago, so the age limit is for job sites only."""
     return (sources.role_match(j["title"], [r.lower() for r in c["roles"]])
             and sources.location_match(j["location"], c["locations"])
-            and sources.recent(j.get("posted", ""), c.get("max_age_days", 30))
+            and (j.get("source") in sources.BOARD_SOURCES or sources.recent(j.get("posted", ""), c.get("max_age_days", 30)))
             and fits_experience(j.get("exp_min", ""), c.get("max_experience")))
 
 def fits_experience(exp_min, most):
@@ -1508,6 +1525,9 @@ def edit_company(domain: str, body: dict):
     with db() as c:
         for k, v in changes.items(): c.execute(f"update companies set {k}=? where domain=?", (v, domain))
     return company_details(domain)
+
+@app.get("/api/boards/suggested")
+def suggested_boards(): return {"boards": sources.SUGGESTED_BOARDS}
 
 @app.post("/api/boards/find")
 def boards_find(body: dict):

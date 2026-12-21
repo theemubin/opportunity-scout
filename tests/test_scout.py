@@ -30,6 +30,10 @@ def test_role_match_whole_words():
 def test_location_match(loc, ok):
     assert sources.location_match(loc, ["India", "Remote"]) is ok
 
+def test_indian_city_counts_as_india():
+    assert sources.location_match("Gurugram", ["India"]) and sources.location_match("Bengaluru, KA", ["India"])
+    assert not sources.location_match("Berlin", ["India"])
+
 def test_no_locations_means_everywhere():
     assert sources.location_match("Berlin", [])
 
@@ -252,6 +256,8 @@ def api(tmp_path, monkeypatch):
     import app
     monkeypatch.setattr(app, "DB", str(tmp_path / "t.db")); monkeypatch.setattr(app, "CFG", tmp_path / "c.json")
     monkeypatch.setattr(app, "HERE", tmp_path)
+    # Tests use their own boards; the suggested companies would reach the real job sites.
+    monkeypatch.setitem(app.DEFAULT_CFG, "boards", [])
     app.migrate()
     from fastapi.testclient import TestClient
     with app.db() as c:
@@ -259,6 +265,24 @@ def api(tmp_path, monkeypatch):
             c.execute("insert into jobs(id,title,company,url,source,description,domain) values(?,?,?,?,?,?,?)",
                       (f"j{i}", f"React Dev {i}", "Acme", "https://x", "Test", "", "acme.io"))
     return app, TestClient(app.app)
+
+def test_board_jobs_skip_age_limit(api):
+    app, _ = api
+    c = {**app.cfg(), "roles": ["react"], "locations": ["India"], "max_age_days": 30}
+    old = {"title": "React Developer", "location": "Pune", "posted": "2020-01-01", "exp_min": ""}
+    assert app.wanted({**old, "source": "Greenhouse"}, c)      # still listed, so still open
+    assert not app.wanted({**old, "source": "RemoteOK"}, c)    # job sites keep stale posts
+
+def test_suggested_boards_added_once(api):
+    app, client = api
+    app.set_setting("config", json.dumps({"boards": ["lever:acme"]}))
+    app.add_suggested_boards()
+    boards = app.cfg()["boards"]
+    assert boards[0] == "lever:acme" and len(boards) == 1 + len(app.sources.SUGGESTED_BOARDS) >= 21
+    client.post("/api/config", json={"boards": ["lever:acme"]})   # the user deletes them
+    app.add_suggested_boards()
+    assert app.cfg()["boards"] == ["lever:acme"]
+    assert client.get("/api/boards/suggested").json()["boards"] == app.sources.SUGGESTED_BOARDS
 
 def test_config_validation(api):
     app, client = api

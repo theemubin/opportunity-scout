@@ -383,6 +383,24 @@ def recruitee(get, slug):
 
 BOARDS = {"greenhouse": greenhouse, "lever": lever, "ashby": ashby, "workable": workable,
           "smartrecruiters": smartrecruiters, "recruitee": recruitee}
+# The `source` each board's jobs carry. These boards list only open jobs.
+BOARD_SOURCES = {"Greenhouse", "Lever", "Ashby", "Workable", "SmartRecruiters", "Recruitee"}
+
+# Companies tracked from the start (each board checked to answer with open jobs, December 2026).
+# Settings shows them as lines you can delete; "Add the suggested companies" puts them back.
+SUGGESTED_BOARDS = [
+    # Indian companies
+    "greenhouse:razorpaysoftwareprivatelimited",  # Razorpay
+    "greenhouse:groww", "lever:cred", "lever:paytm", "lever:meesho", "smartrecruiters:Swiggy",
+    "smartrecruiters:freshworks", "lever:zeta", "lever:mindtickle", "lever:hevodata", "lever:fi", "lever:pocketfm",
+    "greenhouse:druva", "greenhouse:hackerrank", "greenhouse:observeai", "greenhouse:zinier", "greenhouse:turing",
+    "ashby:sarvam", "ashby:atlan", "ashby:spotdraft", "ashby:smallest", "ashby:composio",
+    # Global companies with offices in India, or remote roles open to India
+    "greenhouse:okta", "greenhouse:databricks", "greenhouse:zscaler", "greenhouse:mongodb", "greenhouse:rubrik",
+    "greenhouse:stripe", "greenhouse:gitlab", "greenhouse:coinbase", "greenhouse:samsara", "greenhouse:twilio",
+    "greenhouse:datadog", "greenhouse:newrelic", "greenhouse:sumologic", "ashby:supabase", "ashby:harvey",
+    "ashby:posthog", "ashby:replit", "ashby:openai",
+]
 
 # How each board's address looks on a company's careers page (links, embeds, redirects).
 _BOARD_LINKS = [
@@ -431,6 +449,8 @@ def location_match(location, locations):
             # Region-limited remote roles still match through your other locations (e.g. "India").
             if any(w in loc for w in ("anywhere", "worldwide", "global")): return True
             if re.sub(r"[^a-z ]", " ", loc).split() in (["remote"], ["fully", "remote"], ["remote", "first"]): return True
+        elif want == "india" and _INDIA_PLACES.search(loc):
+            return True    # "Gurugram", "Bengaluru, KA": an Indian city or state is India
         elif want in loc:
             return True
     return False
