@@ -1125,3 +1125,14 @@ def test_sheet_sync(api, monkeypatch):
         c.execute("insert into jobs(id,title,company,url,source,region,exp_min) values('s9','Dev','B','https://x/1','Lever','India','')")
     assert app.sync_sheet() == {"added": 0, "waiting": 0} and len(fake.cells) == 2
     assert client.post("/api/config", json={"sheet_tab": "Ashwini"}).json()["sheet_tab"] == "Ashwini"
+
+def test_sheet_never_shows_a_guessed_email():
+    import sheet
+    guess = [{"email": "careers@acme.io", "kind": "guess"}, {"email": "ravi@acme.io", "kind": "hr person"}]
+    assert sheet.best_email({"contact": "careers@acme.io", "contacts": json.dumps(guess)}) == "ravi@acme.io"
+    assert sheet.best_email({"contact": "careers@acme.io", "contacts": json.dumps(guess[:1])}) == ""
+    assert sheet.best_email({"contact": "hr@acme.io", "contacts": "[]"}) == "hr@acme.io"
+
+def test_company_name_tidied():
+    assert sources.company_name("Rubrik Job Board") == "Rubrik" and sources.company_name("atlan") == "Atlan"
+    assert sources.company_name("HackerRank Careers") == "HackerRank" and sources.company_name("iZooto") == "iZooto"

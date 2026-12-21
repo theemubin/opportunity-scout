@@ -21,9 +21,14 @@ def _text(v):
     if isinstance(v, dict): v = v.get("label") or v.get("name") or ""
     return str(v or "").strip()
 
+def company_name(name):
+    """ "Rubrik Job Board" -> "Rubrik"; a board's lowercase address name ("atlan") -> "Atlan"."""
+    name = re.sub(r"\s*[-|]?\s*\b(job board|careers?( page)?|jobs)\s*$", "", (name or "").strip(), flags=re.I).strip()
+    return name[:1].upper() + name[1:] if name.islower() else name
+
 def _job(id, title, company, url, source, description="", location="", website="",
          salary="", posted="", job_type="", level="", category=""):
-    return {"id": id, "title": (title or "").strip(), "company": (company or "").strip(),
+    return {"id": id, "title": (title or "").strip(), "company": company_name(company),
             "url": url or "", "source": source, "description": clean(description),
             "location": re.sub(r"(,\s*)+", ", ", (location or "")).strip(" ,"), "website": website or "",
             "salary": _text(salary), "posted": day(posted), "job_type": _text(job_type).replace("_", " "),
