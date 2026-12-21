@@ -642,7 +642,8 @@
         <div id="source-checks" class="checks"></div>
         <label for="boards">Company careers pages (one per line)</label>
         <textarea id="boards" placeholder="lever:cred&#10;greenhouse:razorpay"></textarea>
-        <p class="hint">If a company's jobs page is jobs.lever.co/<b>cred</b>, add <b>lever:cred</b>. Works for greenhouse, lever, ashby, workable, smartrecruiters, recruitee.</p>
+        <p class="hint">If a company's jobs page is jobs.lever.co/<b>cred</b>, add <b>lever:cred</b>. Works for greenhouse, lever, ashby, workable, smartrecruiters, recruitee. Delete a line to stop following that company.</p>
+        <p><button class="small secondary" id="add-suggested" type="button">Add the suggested companies</button> <span class="hint" id="board-count"></span></p>
         <label for="board-sites">Or list company websites, and the app finds their careers pages</label>
         <textarea id="board-sites" data-not-a-setting placeholder="razorpay.com&#10;zerodha.com"></textarea>
         <p><button class="small secondary" id="find-boards" type="button">Find their careers pages</button></p>
@@ -1380,6 +1381,7 @@
         $("#roles").value = c.roles.join("\n");
         $("#locations").value = c.locations.join("\n");
         $("#boards").value = [...c.boards, ...c.greenhouse.map((s) => "greenhouse:" + s), ...c.lever.map((s) => "lever:" + s)].join("\n");
+        countBoards();
         $("#source-checks").innerHTML = Object.entries(c.sources).map(([k, on]) =>
           `<label><input type="checkbox" data-source="${esc(k)}" ${on ? "checked" : ""}>${esc(SOURCE_NAMES[k] || k)}</label>`).join("");
         $("#profile").value = c.profile;
@@ -1466,6 +1468,20 @@
     $("#save-keys").onclick = saveKeys;
     $("#open-sites").onclick = testSites;
     $("#save-settings").onclick = saveSettings;
+    function countBoards() {
+      const n = $("#boards").value.split(/[\n,]/).filter((x) => x.includes(":")).length;
+      $("#board-count").textContent = n ? `Following ${n} companies.` : "";
+    };
+    $("#boards").addEventListener("input", countBoards);
+    $("#add-suggested").onclick = (e) => busy(e.currentTarget, async () => {
+      const { boards } = await api("/api/boards/suggested");
+      const have = $("#boards").value.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
+      const lower = new Set(have.map((x) => x.toLowerCase()));
+      const added = boards.filter((b) => !lower.has(b.toLowerCase()));
+      $("#boards").value = [...have, ...added].join("\n");
+      countBoards();
+      say(added.length ? `Added ${added.length} companies. Press Save to keep them.` : "All the suggested companies are already there.");
+    });
     $("#find-boards").onclick = (e) => busy(e.currentTarget, async () => {
       try {
         say("Looking at their websites…");
@@ -1479,6 +1495,7 @@
           }
         }
         $("#boards").value = [...have].join("\n");
+        countBoards();
         if (added.length) $("#board-sites").value = none.join("\n");
         say([added.length ? `Added ${added.join(", ")}. Save to keep them.` : "No new careers pages added.",
              none.length ? `None found for ${none.join(", ")}; they may list jobs on their own site.` : ""].join(" ").trim());
