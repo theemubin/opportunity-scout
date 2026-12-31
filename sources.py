@@ -327,18 +327,22 @@ ABOUT = {
 }
 
 # ---------- company career boards (one company each) ----------
+# Each takes keep(title): jobs whose title it turns down are skipped before their description is read,
+# which is most of the work on a big board (thousands of jobs, a few matching).
 # Add lines like "greenhouse:razorpay" in Settings. The slug is the bit in the board's URL.
 
-def greenhouse(get, slug):
+def greenhouse(get, slug, keep=None):
     for j in (get(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true") or {}).get("jobs", []):
+        if keep and not keep(j.get("title")): continue
         yield _job(f"gh-{j.get('id')}", j.get("title"), j.get("company_name") or slug, j.get("absolute_url"),
                    "Greenhouse", j.get("content"), (j.get("location") or {}).get("name", ""),
                    posted=j.get("first_published") or j.get("updated_at"),
                    category=[d.get("name") for d in j.get("departments") or []])
 
-def lever(get, slug):
+def lever(get, slug, keep=None):
     data = get(f"https://api.lever.co/v0/postings/{slug}?mode=json")
     for j in data if isinstance(data, list) else []:
+        if keep and not keep(j.get("text")): continue
         cats, pay = j.get("categories") or {}, j.get("salaryRange") or {}
         yield _job(f"lv-{j.get('id')}", j.get("text"), slug, j.get("hostedUrl"), "Lever",
                    j.get("descriptionPlain") or j.get("description"), cats.get("location", ""),
@@ -346,8 +350,9 @@ def lever(get, slug):
                    posted=j.get("createdAt"), job_type=cats.get("commitment"),
                    category=[cats.get("department"), cats.get("team")])
 
-def ashby(get, slug):
+def ashby(get, slug, keep=None):
     for j in (get(f"https://api.ashbyhq.com/posting-api/job-board/{slug}?includeCompensation=true") or {}).get("jobs", []):
+        if keep and not keep(j.get("title")): continue
         loc = j.get("location") or ""
         if j.get("isRemote"): loc = (loc + ", Remote").strip(", ")
         yield _job(f"ash-{j.get('id')}", j.get("title"), slug, j.get("jobUrl"), "Ashby",
@@ -356,9 +361,10 @@ def ashby(get, slug):
                    posted=j.get("publishedAt"), job_type=re.sub(r"(?<=[a-z])(?=[A-Z])", " ", j.get("employmentType") or ""),
                    category=[j.get("department"), j.get("workplaceType")])
 
-def workable(get, slug):
+def workable(get, slug, keep=None):
     data = get(f"https://apply.workable.com/api/v1/widget/accounts/{slug}?details=true") or {}
     for j in data.get("jobs", []):
+        if keep and not keep(j.get("title")): continue
         loc = ", ".join(x for x in (j.get("city"), j.get("country")) if x)
         if j.get("telecommuting"): loc = (loc + ", Remote").strip(", ")
         yield _job(f"wk-{j.get('shortcode')}", j.get("title"), data.get("name") or slug, j.get("url"),
@@ -366,8 +372,9 @@ def workable(get, slug):
                    job_type=j.get("employment_type"), level=j.get("experience"),
                    category=[j.get("department"), j.get("function")])
 
-def smartrecruiters(get, slug):
+def smartrecruiters(get, slug, keep=None):
     for j in (get(f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=100") or {}).get("content", []):
+        if keep and not keep(j.get("name")): continue
         l = j.get("location") or {}
         loc = ", ".join(x for x in (l.get("city"), l.get("country")) if x) + (", Remote" if l.get("remote") else "")
         yield _job(f"sr-{j.get('id')}", j.get("name"), (j.get("company") or {}).get("name") or slug,
@@ -375,8 +382,9 @@ def smartrecruiters(get, slug):
                    posted=j.get("releasedDate"), job_type=j.get("typeOfEmployment"),
                    level=j.get("experienceLevel"), category=j.get("function"))
 
-def recruitee(get, slug):
+def recruitee(get, slug, keep=None):
     for j in (get(f"https://{slug}.recruitee.com/api/offers/") or {}).get("offers", []):
+        if keep and not keep(j.get("title")): continue
         pay = j.get("salary") or {}
         yield _job(f"rct-{j.get('id')}", j.get("title"), j.get("company_name") or slug, j.get("careers_url"),
                    "Recruitee", (j.get("description") or "") + (j.get("requirements") or ""), j.get("location") or "",
