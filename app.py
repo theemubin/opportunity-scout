@@ -421,7 +421,8 @@ def fetch_all(c, only_enabled=True):
             kind, slug = b.split(":", 1)
             if kind.strip().lower() in sources.BOARDS:
                 f = sources.BOARDS[kind.strip().lower()]
-                tasks[b] = runner(b, lambda get, f=f, slug=slug.strip(): f(get, slug))
+                keep = lambda title: sources.role_match(title, roles)
+                tasks[b] = runner(b, lambda get, f=f, slug=slug.strip(): f(get, slug, keep))
         with ThreadPoolExecutor(6) as pool:
             futures = {name: pool.submit(t) for name, t in tasks.items()}
         for name, fut in futures.items():

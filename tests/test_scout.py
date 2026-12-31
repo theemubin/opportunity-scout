@@ -1136,3 +1136,10 @@ def test_sheet_never_shows_a_guessed_email():
 def test_company_name_tidied():
     assert sources.company_name("Rubrik Job Board") == "Rubrik" and sources.company_name("atlan") == "Atlan"
     assert sources.company_name("HackerRank Careers") == "HackerRank" and sources.company_name("iZooto") == "iZooto"
+
+def test_board_skips_titles_before_reading():
+    seen = []
+    payload = {"jobs": [{"id": 1, "title": "React Developer", "content": "x"}, {"id": 2, "title": "Sales Lead", "content": "y"}]}
+    jobs = list(sources.greenhouse(lambda u: payload, "acme", keep=lambda t: seen.append(t) or "React" in t))
+    assert [j["title"] for j in jobs] == ["React Developer"] and seen == ["React Developer", "Sales Lead"]
+    assert len(list(sources.greenhouse(lambda u: payload, "acme"))) == 2   # no keep: every job (Check sites)

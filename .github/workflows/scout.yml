@@ -38,10 +38,17 @@ jobs:
           fi
           # Looking up emails and writing drafts adds a few minutes. Retry if Render answers
           # 502/503/504 (the app restarted mid-request); stop at once on anything else.
+          # A timeout (curl exit 28) is not retried: the app is still working on that search, and a second one
+          # would run alongside it.
           for i in 1 2 3; do
-            code=$(curl -sS -o response.txt -w "%{http_code}" --max-time 600 -X POST "$SCOUT_URL/api/cron/scout" \
-              -H "Authorization: Bearer $CRON_SECRET" || true)
-            cat response.txt 2>/dev/null; echo
+            rm -f response.txt; took=0
+            code=$(curl -sS -o response.txt -w "%{http_code}" --max-time 900 -X POST "$SCOUT_URL/api/cron/scout" \
+              -H "Authorization: Bearer $CRON_SECRET") || took=$?
+            cat response.txt 2>/dev/null || true; echo
+            if [ "$took" = "28" ]; then
+              echo "::error::The search took longer than 15 minutes. It may still finish in the app; check the Render logs."
+              exit 1
+            fi
             case "$code" in
               2??) echo "Done."; exit 0 ;;
               401|403) echo "::error::The app refused the request (HTTP $code). Check that CRON_SECRET is the same in GitHub and Render."; exit 1 ;;
